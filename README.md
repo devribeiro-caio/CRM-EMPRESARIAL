@@ -16,7 +16,7 @@ Na raiz, instale as dependências dos dois projetos:
 npm run install:all
 ```
 
-Configure o backend copiando `backend/.env.example` para `backend/.env` e definindo `MONGODB_URI` e um valor aleatório forte para `JWT_SECRET`. Inicie o MongoDB localmente ou use uma instância MongoDB Atlas.
+Configure o backend copiando `backend/.env.example` para `backend/.env` e definindo `MONGODB_URI` e um valor aleatório forte para `JWT_SECRET`. O CRM conecta ao banco isolado `formis_crm` usando `MONGODB_DB_NAME`, mesmo que a URI do Atlas não especifique um banco. Inicie o MongoDB localmente ou use uma instância MongoDB Atlas.
 
 ## Executar
 
@@ -34,13 +34,9 @@ O frontend estará em `http://localhost:5173` e a API em `http://localhost:4000`
 
 ## Publicar usando planos gratuitos
 
-Uma configuração inicial sem custo pode usar **Render** para hospedar o frontend estático e a API, e **MongoDB Atlas Free** para o banco. O serviço web gratuito do Render pode hibernar após 15 minutos sem tráfego, então a primeira requisição pode demorar para acordar. O Atlas Free tem limites de armazenamento e transferência; serve para iniciar e validar o CRM.
+O arquivo `render.yaml` publica o frontend React como Static Site e a API Express como Web Service, vinculando automaticamente as URLs dos serviços. Para usar o Blueprint, envie o repositório ao GitHub, escolha **New > Blueprint** no Render e selecione o repositório. O Blueprint pedirá o valor secreto de `MONGODB_URI`; use uma instância MongoDB Atlas, com `MONGODB_DB_NAME=formis_crm`. No Atlas, configure acesso de rede para a API hospedada.
 
-1. Crie um cluster gratuito no MongoDB Atlas e um usuário de banco. Copie a connection string para o backend.
-2. No Render, crie um **Web Service** apontando para `backend/`, com `npm install` como build e `npm start` como start command. Configure `MONGODB_URI`, `JWT_SECRET` e `CLIENT_URL` com a URL pública do frontend.
-3. Crie um **Static Site** apontando para `frontend/`, com `npm install && npm run build` como build e `dist` como diretório publicado.
-4. Nas variáveis de ambiente do Static Site, defina `VITE_API_URL` com a URL pública do backend terminando em `/api` (por exemplo, `https://formis-crm-api.onrender.com/api`) e publique novamente.
-5. No Atlas, permita conexões de rede do serviço hospedado. Guarde a senha do banco e o `JWT_SECRET` somente nas variáveis privadas do Render.
+O Render gera `JWT_SECRET` e `BLING_TOKEN_ENCRYPTION_KEY` no deploy. Depois que os dois serviços estiverem no ar, configure no Web Service da API `BLING_CLIENT_ID`, `BLING_CLIENT_SECRET` e `BLING_REDIRECT_URI=https://<URL-da-api>/api/integrations/bling/callback`. Cadastre exatamente essa URL como redirecionamento no aplicativo Bling. O domínio do frontend será aplicado em `CLIENT_URL`; `VITE_API_URL` apontará para a API. Variáveis adicionadas manualmente exigem um novo deploy para entrarem em vigor no frontend.
 
 Como alternativa, rode localmente e use `frontend/.env.local` com `VITE_API_URL=http://localhost:4000/api`.
 
@@ -68,6 +64,11 @@ cd frontend && npm install && npm run dev
 - `POST /api/leads` (JWT)
 - `PATCH /api/leads/:id` (JWT)
 - `DELETE /api/leads/:id` (JWT)
+- `GET /api/integrations/bling/status` (JWT de administrador/gerente)
+- `GET /api/integrations/bling/connect` (JWT de administrador/gerente; inicia OAuth 2.0)
+- `GET /api/integrations/bling/callback` (retorno OAuth do Bling)
+- `GET /api/integrations/bling/clientes|produtos|pedidos` (JWT; somente leitura)
+- `DELETE /api/integrations/bling` (JWT; desconecta o CRM)
 
 Os papéis previstos são `admin`, `manager` e `seller`. A senha é armazenada com bcrypt. O primeiro acesso cria a conta administradora; cadastros seguintes exigem autenticação de administrador.
 
@@ -76,3 +77,7 @@ Os papéis previstos são `admin`, `manager` e `seller`. A senha é armazenada c
 A tela de conversas registra o histórico de mensagens no backend quando há login real; em modo de demonstração, os registros ficam neste navegador. A seleção de anexos funciona e permite baixar o arquivo no mesmo navegador. O envio real de mensagens e dos arquivos pelo CRM requer a API oficial WhatsApp Business Cloud, credenciais protegidas no backend, webhook verificado e armazenamento de arquivos. Não coloque tokens da Meta no frontend.
 
 Com uma sessão real, leads, follow-ups, colaboradores e histórico de mensagens usam a API autenticada e o MongoDB. O modo de demonstração permite explorar as telas sem banco, mas seus cadastros e mensagens ficam locais e não são compartilhados com os colaboradores. Anexos podem ser selecionados; o arquivo em si continua no navegador até ser configurado um serviço de armazenamento. A API precisa de MongoDB disponível para iniciar.
+
+## Integração com Bling
+
+A primeira etapa consulta clientes, produtos e pedidos de venda em modo somente leitura. Crie um aplicativo privado na Central de Extensões do Bling, habilite os escopos mínimos de leitura desses módulos e cadastre `http://localhost:4000/api/integrations/bling/callback` como link de redirecionamento. Configure `BLING_CLIENT_ID`, `BLING_CLIENT_SECRET`, `BLING_REDIRECT_URI` e uma chave aleatória forte em `BLING_TOKEN_ENCRYPTION_KEY` no `backend/.env`; as credenciais e tokens ficam no servidor, e os tokens OAuth são criptografados no MongoDB. Para produção, use a URL HTTPS publicada do backend como redirecionamento. Depois, em Configurações > Bling, conecte a conta e consulte os dados. O Bling exige autorização OAuth 2.0 e só permite os recursos incluídos nos escopos autorizados.
