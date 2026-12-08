@@ -68,6 +68,8 @@ cd frontend && npm install && npm run dev
 - `GET /api/integrations/bling/connect` (JWT de administrador/gerente; inicia OAuth 2.0)
 - `GET /api/integrations/bling/callback` (retorno OAuth do Bling)
 - `GET /api/integrations/bling/clientes|produtos|pedidos` (JWT; somente leitura)
+- `GET /api/integrations/bling/summary` (JWT; indicadores de pedidos sincronizados)
+- `POST /api/integrations/bling/sync` (JWT de administrador/gerente; sincronização idempotente)
 - `DELETE /api/integrations/bling` (JWT; desconecta o CRM)
 
 Os papéis previstos são `admin`, `manager` e `seller`. A senha é armazenada com bcrypt. O primeiro acesso cria a conta administradora; cadastros seguintes exigem autenticação de administrador.
@@ -80,4 +82,4 @@ Com uma sessão real, leads, follow-ups, colaboradores e histórico de mensagens
 
 ## Integração com Bling
 
-A primeira etapa consulta clientes, produtos e pedidos de venda em modo somente leitura. Crie um aplicativo privado na Central de Extensões do Bling, habilite os escopos mínimos de leitura desses módulos e cadastre `http://localhost:4000/api/integrations/bling/callback` como link de redirecionamento. Configure `BLING_CLIENT_ID`, `BLING_CLIENT_SECRET`, `BLING_REDIRECT_URI` e uma chave aleatória forte em `BLING_TOKEN_ENCRYPTION_KEY` no `backend/.env`; as credenciais e tokens ficam no servidor, e os tokens OAuth são criptografados no MongoDB. Para produção, use a URL HTTPS publicada do backend como redirecionamento. Depois, em Configurações > Bling, conecte a conta e consulte os dados. O Bling exige autorização OAuth 2.0 e só permite os recursos incluídos nos escopos autorizados.
+A integração importa clientes do Bling para Leads e sincroniza produtos e pedidos de venda em modo somente leitura; o CRM não grava no ERP. Crie um aplicativo privado na Central de Extensões do Bling, habilite os escopos mínimos de leitura desses módulos e cadastre `http://localhost:4000/api/integrations/bling/callback` como link de redirecionamento. Configure `BLING_CLIENT_ID`, `BLING_CLIENT_SECRET`, `BLING_REDIRECT_URI` e uma chave aleatória forte em `BLING_TOKEN_ENCRYPTION_KEY` no `backend/.env`; as credenciais e tokens ficam no servidor, e os tokens OAuth são criptografados no MongoDB. Para produção, use a URL HTTPS publicada do backend como redirecionamento. Depois, em Configurações > Bling, conecte a conta. Os novos clientes são distribuídos entre vendedores ativos. A sincronização roda a cada 15 minutos quando o serviço está ativo, ao abrir o CRM se os dados estiverem vencidos, ou pode ser iniciada manualmente. O Bling exige autorização OAuth 2.0 e só permite os recursos incluídos nos escopos autorizados.

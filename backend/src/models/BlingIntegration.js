@@ -5,7 +5,11 @@ const blingIntegrationSchema = new mongoose.Schema({
   accessToken: { type: String, required: true },
   refreshToken: { type: String, required: true },
   expiresAt: { type: Date, required: true },
-  connectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
+  connectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  lastSyncedAt: Date,
+  syncing: { type: Boolean, default: false },
+  lastSyncCounts: { contacts: { type: Number, default: 0 }, products: { type: Number, default: 0 }, orders: { type: Number, default: 0 } },
+  lastSyncError: String
 }, { timestamps: true });
 
 export default mongoose.model('BlingIntegration', blingIntegrationSchema);

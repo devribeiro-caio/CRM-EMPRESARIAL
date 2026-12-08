@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, CheckCheck, ChevronDown, Ellipsis, File, Headset, MessageCircle, Paperclip, Search, Send, X } from 'lucide-react';
 import { apiUrl } from './api.js';
 
-const initialMessages=[{id:'m1',direction:'in',text:'Bom dia! Você consegue me enviar as condições atualizadas para o pedido de 20 manômetros?',time:'10:31'},{id:'m2',direction:'out',text:'Bom dia! Claro, estou atualizando a proposta e já envio para você.',time:'10:34'},{id:'m3',direction:'in',text:'Perfeito, fico no aguardo. Se conseguir incluir o prazo de entrega também, agradeço!',time:'10:42'}];
+const initialMessages=[];
 const initials=name=>name.split(' ').slice(0,2).map(part=>part[0]).join('').toUpperCase();
 const readFile=file=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('Não foi possível ler o arquivo.'));reader.readAsDataURL(file);});
 export default function ChatPanel({leads,onSelect,onNotice,token,demo=false}) {
