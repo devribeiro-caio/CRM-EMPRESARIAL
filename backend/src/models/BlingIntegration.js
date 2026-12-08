@@ -8,7 +8,7 @@ const blingIntegrationSchema = new mongoose.Schema({
   connectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   lastSyncedAt: Date,
   syncing: { type: Boolean, default: false },
-  lastSyncCounts: { contacts: { type: Number, default: 0 }, products: { type: Number, default: 0 }, orders: { type: Number, default: 0 } },
+  lastSyncCounts: { contacts: { type: Number, default: 0 }, products: { type: Number, default: 0 }, sellers: { type: Number, default: 0 }, orders: { type: Number, default: 0 } },
   lastSyncError: String
 }, { timestamps: true });
 

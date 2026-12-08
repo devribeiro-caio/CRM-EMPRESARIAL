@@ -17,7 +17,8 @@ async function getPage(path, token, page, params = {}) {
   const response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}.`);
-  return body.data || [];
+  const data = body.data;
+  return Array.isArray(data) ? data : data ? [data] : [];
 }
 async function getAll(path, token, params = {}) {
   const all = [];
@@ -53,18 +54,30 @@ async function syncImpl(actorId) {
   }
 
   const products = await getAll('/produtos', token);
+  const blingSellers = await getAll('/vendedores', token);
   const orders = await getAll('/pedidos/vendas', token);
+  const orderSellerById = new Map();
+  for (const seller of blingSellers.filter(item => item.id)) {
+    for (let page = 1; page <= 100; page += 1) {
+      const sellerOrders = await getPage('/pedidos/vendas', token, page, { idVendedor: seller.id });
+      for (const order of sellerOrders) orderSellerById.set(String(order.id), { id: String(seller.id), name: seller.contato?.nome || seller.nomeContato || `Vendedor ${seller.id}` });
+      if (sellerOrders.length < 100) break;
+    }
+  }
   const syncedAt = new Date();
   const productOps = products.filter(item => item.id).map(item => ({ updateOne: { filter: { blingId: String(item.id) }, update: { $set: { name: item.nome || '', code: item.codigo || '', price: Number(item.preco) || 0, active: item.situacao === 'A', syncedAt } }, upsert: true } }));
   if (productOps.length) await BlingProduct.bulkWrite(productOps, { ordered: false });
   const orderOps = orders.filter(item => item.id).map(item => {
     const situation = String(item.situacao?.valor || item.situacao || '');
-    return { updateOne: { filter: { blingId: String(item.id) }, update: { $set: { number: String(item.numero || ''), contactId: String(item.contato?.id || ''), contactName: item.contato?.nome || '', date: item.data ? new Date(item.data) : null, total: Number(item.total) || 0, status: situation, canceled: /cancelad/i.test(situation), syncedAt } }, upsert: true } };
+    const seller = item.vendedor && typeof item.vendedor === 'object' ? item.vendedor : {};
+    const sellerId = orderSellerById.get(String(item.id))?.id || seller.id || seller.idVendedor || item.idVendedor || (typeof item.vendedor === 'number' || typeof item.vendedor === 'string' ? item.vendedor : '');
+    const sellerName = orderSellerById.get(String(item.id))?.name || seller.nome || seller.contato?.nome || item.nomeVendedor || '';
+    return { updateOne: { filter: { blingId: String(item.id) }, update: { $set: { number: String(item.numero || ''), contactId: String(item.contato?.id || ''), contactName: item.contato?.nome || '', sellerId: String(sellerId), sellerName, date: item.data ? new Date(item.data) : null, total: Number(item.total) || 0, status: situation, canceled: /cancelad/i.test(situation), syncedAt } }, upsert: true } };
   });
   if (orderOps.length) await BlingOrder.bulkWrite(orderOps, { ordered: false });
   integration.lastSyncedAt = syncedAt;
   integration.syncing = false;
-  integration.lastSyncCounts = { contacts: uniqueContacts.length, products: products.length, orders: orders.length };
+  integration.lastSyncCounts = { contacts: uniqueContacts.length, products: products.length, sellers: blingSellers.length, orders: orders.length };
   integration.lastSyncError = '';
   await integration.save();
   return { synced: true, lastSyncedAt: syncedAt, counts: integration.lastSyncCounts };

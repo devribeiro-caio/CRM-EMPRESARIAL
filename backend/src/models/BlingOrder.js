@@ -5,6 +5,8 @@ const blingOrderSchema = new mongoose.Schema({
   number: String,
   contactId: String,
   contactName: String,
+  sellerId: String,
+  sellerName: String,
   date: Date,
   total: { type: Number, default: 0 },
   status: String,
