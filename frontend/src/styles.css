@@ -42,3 +42,4 @@
 @media(max-width:1100px){.bling-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.bling-chart-pair{grid-template-columns:1fr}.bling-summary-grid{grid-template-columns:1fr}.bling-summary-breakdown span{font-size:9px}}
 .metric-card-action{cursor:pointer;transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease}.metric-card-action:hover{transform:translateY(-2px);border-color:#c9d8f4;box-shadow:0 8px 22px #1d3e6814}.metric-card-action:focus-visible{outline:3px solid #8ab2ff;outline-offset:2px}.metric-card-link{opacity:0;color:#316fea;font-size:9px;font-weight:600;transition:opacity .15s}.metric-card-action:hover .metric-card-link,.metric-card-action:focus-visible .metric-card-link{opacity:1}
+.dashboard-sync-error{display:block;text-align:left;font-family:inherit;border:0;width:min(100%,620px);cursor:pointer}.dashboard-sync-error:hover{text-decoration:underline}.dashboard-actions>div{min-width:0}
