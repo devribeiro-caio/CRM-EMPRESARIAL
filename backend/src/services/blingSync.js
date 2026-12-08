@@ -72,12 +72,17 @@ async function syncImpl(actorId) {
     console.warn('Bling: não foi possível consultar o usuário autorizado:', error.message);
     return {};
   });
-  const types = await getAll('/contatos/tipos', token);
+  const syncErrors = {};
+  const safeAll = async (key, path, params = {}) => {
+    try { return await getAll(path, token, params); }
+    catch (error) { syncErrors[key] = error.message; console.error(`Bling sync ${key}:`, error.message); return []; }
+  };
+  const types = await safeAll('clientes', '/contatos/tipos');
   const customerTypeIds = types.filter(type => /cliente/i.test(type.descricao || type.nome || '')).map(type => type.id).filter(Boolean);
-  if (!customerTypeIds.length) throw new Error('Não encontrei um tipo de contato “Cliente” no Bling. Confira os tipos de contato e o escopo de Contatos.');
+  if (!customerTypeIds.length && !syncErrors.clientes) syncErrors.clientes = 'Não encontrei tipo de contato “Cliente” na conta Bling.';
 
   const contacts = [];
-  for (const typeId of customerTypeIds) contacts.push(...await getAll('/contatos', token, { idTipoContato: typeId }));
+  for (const typeId of customerTypeIds) contacts.push(...await safeAll('clientes', '/contatos', { idTipoContato: typeId }));
   const uniqueContacts = [...new Map(contacts.filter(item => item.id).map(item => [String(item.id), item])).values()];
   const sellers = await User.find({ role: 'seller', active: true }).select('_id').lean(); let nextSeller = 0;
   for (const item of uniqueContacts) {
@@ -89,30 +94,23 @@ async function syncImpl(actorId) {
     else { const owner = sellers.length ? sellers[nextSeller++ % sellers.length]._id : actorId; await Lead.create({ ...data, stage: 'Novo lead', status: 'Morno', owner, notes: 'Importado e sincronizado do Bling.' }); }
   }
 
-  const products = await getAll('/produtos', token);
-  const blingSellers = await getAll('/vendedores', token);
-  const orders = await getAll('/pedidos/vendas', token);
-  const receivables = await getAll('/contas/receber', token);
-  const payables = await getAll('/contas/pagar', token);
+  const products = await safeAll('produtos', '/produtos');
+  const blingSellers = await safeAll('vendedores', '/vendedores');
+  const orders = await safeAll('pedidos', '/pedidos/vendas');
+  const receivables = await safeAll('receivables', '/contas/receber');
+  const payables = await safeAll('payables', '/contas/pagar');
   const invoiceStart = new Date(); invoiceStart.setMonth(invoiceStart.getMonth() - 11); invoiceStart.setDate(1);
   const invoiceStartKey = `${invoiceStart.getFullYear()}-${String(invoiceStart.getMonth() + 1).padStart(2, '0')}-01`;
-  const invoices = await getAll('/nfe', token, { dataEmissaoInicial: invoiceStartKey });
-  const orderSellerById = new Map();
-  for (const seller of blingSellers.filter(item => item.id)) {
-    for (let page = 1; page <= 100; page += 1) {
-      const sellerOrders = await getPage('/pedidos/vendas', token, page, { idVendedor: seller.id });
-      for (const order of sellerOrders) orderSellerById.set(String(order.id), { id: String(seller.id), name: seller.contato?.nome || seller.nomeContato || `Vendedor ${seller.id}` });
-      if (sellerOrders.length < 100) break;
-    }
-  }
+  const invoices = await safeAll('invoices', '/nfe', { dataEmissaoInicial: invoiceStartKey });
+  const sellerNamesById = new Map(blingSellers.filter(item => item.id).map(item => [String(item.id), item.contato?.nome || item.nomeContato || item.nome || `Vendedor ${item.id}`]));
   const syncedAt = new Date();
   const productOps = products.filter(item => item.id).map(item => ({ updateOne: { filter: { blingId: String(item.id) }, update: { $set: { name: item.nome || '', code: item.codigo || '', price: Number(item.preco) || 0, active: item.situacao === 'A', syncedAt } }, upsert: true } }));
   if (productOps.length) await BlingProduct.bulkWrite(productOps, { ordered: false });
   const orderOps = orders.filter(item => item.id).map(item => {
     const situation = String(item.situacao?.valor || item.situacao || '');
     const seller = item.vendedor && typeof item.vendedor === 'object' ? item.vendedor : {};
-    const sellerId = orderSellerById.get(String(item.id))?.id || seller.id || seller.idVendedor || item.idVendedor || (typeof item.vendedor === 'number' || typeof item.vendedor === 'string' ? item.vendedor : '');
-    const sellerName = orderSellerById.get(String(item.id))?.name || seller.nome || seller.contato?.nome || item.nomeVendedor || '';
+    const sellerId = seller.id || seller.idVendedor || item.idVendedor || (typeof item.vendedor === 'number' || typeof item.vendedor === 'string' ? item.vendedor : '');
+    const sellerName = seller.nome || seller.contato?.nome || item.nomeVendedor || sellerNamesById.get(String(sellerId)) || '';
     return { updateOne: { filter: { blingId: String(item.id) }, update: { $set: { number: String(item.numero || ''), contactId: String(item.contato?.id || ''), contactName: item.contato?.nome || '', sellerId: String(sellerId), sellerName, date: item.data ? new Date(item.data) : null, total: Number(item.total) || 0, status: situation, canceled: /cancelad/i.test(situation), syncedAt } }, upsert: true } };
   });
   if (orderOps.length) await BlingOrder.bulkWrite(orderOps, { ordered: false });
@@ -122,8 +120,10 @@ async function syncImpl(actorId) {
     const amount = Number(first(item.valor, item.valorOriginal, item.total)) || 0;
     let rawBalance = first(item.saldo, item.valorSaldo);
     if (Number(item.situacao) === 3 && rawBalance === undefined) {
-      const detail = await getRecord(`/contas/${item.kind === 'receivable' ? 'receber' : 'pagar'}`, token, item.id);
-      rawBalance = first(detail.saldo, detail.valorSaldo);
+      try {
+        const detail = await getRecord(`/contas/${item.kind === 'receivable' ? 'receber' : 'pagar'}`, token, item.id);
+        rawBalance = first(detail.saldo, detail.valorSaldo);
+      } catch (error) { syncErrors[item.kind === 'receivable' ? 'receivables' : 'payables'] = error.message; }
     }
     const balance = /pago|recebid|baixad|cancelad/i.test(status) ? 0 : Math.max(0, Number(first(rawBalance, amount)) || 0);
     financialOps.push({ updateOne: { filter: { kind: item.kind, blingId: String(item.id) }, update: { $set: { issueDate: dateOrNull(first(item.dataEmissao, item.data)), dueDate: dateOrNull(first(item.dataVencimento, item.vencimento)), amount, balance, status, contactId: String(item.contato?.id || item.cliente?.id || ''), contactName: item.contato?.nome || item.cliente?.nome || '', syncedAt } }, upsert: true } });
@@ -140,9 +140,15 @@ async function syncImpl(actorId) {
         rawAmount = existing.amount;
         detailSyncedAt = existing.detailSyncedAt;
       } else {
-        const detail = await getRecord('/nfe', token, item.id);
-        rawAmount = first(detail.valorNota, detail.valor, detail.total, detail.valorTotal);
-        detailSyncedAt = syncedAt;
+        try {
+          const detail = await getRecord('/nfe', token, item.id);
+          rawAmount = first(detail.valorNota, detail.valor, detail.total, detail.valorTotal);
+          detailSyncedAt = syncedAt;
+        } catch (error) {
+          syncErrors.invoices = error.message;
+          console.error('Bling sync invoices:', error.message);
+          break;
+        }
       }
     }
     const canceled = /cancelad|denegad/i.test(status);
@@ -156,8 +162,12 @@ async function syncImpl(actorId) {
   integration.blingUserName = first(blingUser.nome, integration.blingUserName, '');
   integration.blingUserEmail = first(blingUser.email, integration.blingUserEmail, '');
   integration.syncing = false;
-  integration.lastSyncCounts = { contacts: uniqueContacts.length, products: products.length, sellers: blingSellers.length, orders: orders.length, receivables: receivables.length, payables: payables.length, invoices: invoices.length };
-  integration.lastSyncError = '';
+  const previousCounts = integration.lastSyncCounts?.toObject?.() || integration.lastSyncCounts || {};
+  const updatedCounts = { contacts: uniqueContacts.length, products: products.length, sellers: blingSellers.length, orders: orders.length, receivables: receivables.length, payables: payables.length, invoices: invoices.length };
+  const errorKeyByCount = { contacts: 'clientes', sellers: 'vendedores', orders: 'pedidos' };
+  integration.lastSyncCounts = Object.fromEntries(Object.entries(updatedCounts).map(([key, value]) => [key, syncErrors[errorKeyByCount[key] || key] ? previousCounts[key] || 0 : value]));
+  integration.lastSyncErrors = syncErrors;
+  integration.lastSyncError = Object.entries(syncErrors).map(([key, message]) => `${key}: ${message}`).join(' | ');
   await integration.save();
   return { synced: true, lastSyncedAt: syncedAt, counts: integration.lastSyncCounts };
 }
