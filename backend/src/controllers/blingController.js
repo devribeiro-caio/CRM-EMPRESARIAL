@@ -2,6 +2,8 @@ import jwt from 'jsonwebtoken';
 import BlingIntegration from '../models/BlingIntegration.js';
 import BlingOrder from '../models/BlingOrder.js';
 import BlingProduct from '../models/BlingProduct.js';
+import BlingFinancialEntry from '../models/BlingFinancialEntry.js';
+import BlingInvoice from '../models/BlingInvoice.js';
 import Lead from '../models/Lead.js';
 import { syncFromBling } from '../services/blingSync.js';
 import { encryptBlingToken, exchangeBlingToken, getBlingAccessToken } from '../services/blingTokens.js';
@@ -89,19 +91,35 @@ export async function syncNow(req, res, next) {
 export async function summary(_req, res, next) {
   try {
     const integration = await currentIntegration();
-    const start = new Date(); start.setDate(1); start.setMonth(start.getMonth() - 11); start.setHours(0, 0, 0, 0);
-    const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
-    const dailyStart = new Date(); dailyStart.setDate(dailyStart.getDate() - 29); dailyStart.setHours(0, 0, 0, 0);
-    const [orderTotals, monthTotals, products, importedCustomers, monthly, daily, sellerPerformance] = await Promise.all([
+    const timezone = 'America/Sao_Paulo';
+    const todayParts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+    const todayKey = `${todayParts.find(part => part.type === 'year').value}-${todayParts.find(part => part.type === 'month').value}-${todayParts.find(part => part.type === 'day').value}`;
+    const todayStart = new Date(`${todayKey}T00:00:00-03:00`); const todayEnd = new Date(todayStart); todayEnd.setUTCDate(todayEnd.getUTCDate() + 1);
+    const monthStart = new Date(`${todayKey.slice(0, 7)}-01T00:00:00-03:00`); const start = new Date(monthStart); start.setUTCMonth(start.getUTCMonth() - 11);
+    const dailyStart = new Date(todayStart); dailyStart.setUTCDate(dailyStart.getUTCDate() - 29);
+    const dateGroup = format => ({ $dateToString: { format, date: '$date', timezone } });
+    const invoiceDateGroup = format => ({ $dateToString: { format, date: '$issueDate', timezone } });
+    const [orderTotals, monthTotals, products, importedCustomers, monthly, daily, sellerPerformance, todayOrdersByStatus, receivables, payables, overdueReceivables, overduePayables, invoicesMonth, invoicesDaily, invoicesToday] = await Promise.all([
       BlingOrder.aggregate([{ $match: { canceled: false } }, { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$total' } } }]),
       BlingOrder.aggregate([{ $match: { canceled: false, date: { $gte: monthStart } } }, { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$total' } } }]),
       BlingProduct.countDocuments(),
       Lead.countDocuments({ source: 'Bling' }),
-      BlingOrder.aggregate([{ $match: { canceled: false, date: { $gte: start } } }, { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$date' } }, revenue: { $sum: '$total' }, orders: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
-      BlingOrder.aggregate([{ $match: { canceled: false, date: { $gte: dailyStart } } }, { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$date' } }, revenue: { $sum: '$total' }, orders: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
-      BlingOrder.aggregate([{ $match: { canceled: false, sellerId: { $nin: ['', null] } } }, { $group: { _id: '$sellerId', sellerName: { $last: '$sellerName' }, orders: { $sum: 1 }, revenue: { $sum: '$total' } } }])
+      BlingOrder.aggregate([{ $match: { canceled: false, date: { $gte: start } } }, { $group: { _id: dateGroup('%Y-%m'), revenue: { $sum: '$total' }, orders: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
+      BlingOrder.aggregate([{ $match: { canceled: false, date: { $gte: dailyStart } } }, { $group: { _id: dateGroup('%Y-%m-%d'), revenue: { $sum: '$total' }, orders: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
+      BlingOrder.aggregate([{ $match: { canceled: false, sellerId: { $nin: ['', null] } } }, { $group: { _id: '$sellerId', sellerName: { $last: '$sellerName' }, orders: { $sum: 1 }, revenue: { $sum: '$total' } } }]),
+      BlingOrder.aggregate([{ $match: { date: { $gte: todayStart, $lt: todayEnd } } }, { $group: { _id: { canceled: '$canceled', status: '$status' }, orders: { $sum: 1 }, revenue: { $sum: '$total' } } }]),
+      BlingFinancialEntry.aggregate([{ $match: { kind: 'receivable', balance: { $gt: 0 } } }, { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$balance' } } }]),
+      BlingFinancialEntry.aggregate([{ $match: { kind: 'payable', balance: { $gt: 0 } } }, { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$balance' } } }]),
+      BlingFinancialEntry.aggregate([{ $match: { kind: 'receivable', balance: { $gt: 0 }, dueDate: { $lt: todayStart } } }, { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$balance' } } }]),
+      BlingFinancialEntry.aggregate([{ $match: { kind: 'payable', balance: { $gt: 0 }, dueDate: { $lt: todayStart } } }, { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$balance' } } }]),
+      BlingInvoice.aggregate([{ $match: { canceled: false, status: { $in: ['Autorizada', 'Emitida DANFE'] }, issueDate: { $gte: start } } }, { $group: { _id: invoiceDateGroup('%Y-%m'), revenue: { $sum: '$amount' }, invoices: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
+      BlingInvoice.aggregate([{ $match: { canceled: false, status: { $in: ['Autorizada', 'Emitida DANFE'] }, issueDate: { $gte: dailyStart } } }, { $group: { _id: invoiceDateGroup('%Y-%m-%d'), revenue: { $sum: '$amount' }, invoices: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
+      BlingInvoice.aggregate([{ $match: { canceled: false, status: { $in: ['Autorizada', 'Emitida DANFE'] }, issueDate: { $gte: todayStart, $lt: todayEnd } } }, { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$amount' } } }])
     ]);
-    res.json({ connected: Boolean(integration), syncing: Boolean(integration?.syncing), lastSyncedAt: integration?.lastSyncedAt || null, lastSyncError: integration?.lastSyncError || '', counts: { customers: importedCustomers, products, sellers: integration?.lastSyncCounts?.sellers || 0, orders: orderTotals[0]?.count || 0 }, revenueTotal: orderTotals[0]?.revenue || 0, revenueMonth: monthTotals[0]?.revenue || 0, ordersMonth: monthTotals[0]?.count || 0, monthly, daily, sellerPerformance: sellerPerformance.map(item => ({ sellerId: item._id, sellerName: item.sellerName || '', orders: item.orders, revenue: item.revenue })) });
+    const orderDay = todayOrdersByStatus.reduce((acc, row) => { const status = String(row._id?.status || ''); if (row._id?.canceled || /cancelad/i.test(status)) acc.canceled += row.orders; else if (/atendid|conclu|finaliz|entregue/i.test(status)) acc.completed += row.orders; else acc.inProgress += row.orders; acc.total += row.orders; acc.revenue += row.revenue; return acc; }, { total: 0, inProgress: 0, completed: 0, canceled: 0, revenue: 0 });
+    const receive = receivables[0] || { count: 0, total: 0 }; const pay = payables[0] || { count: 0, total: 0 }; const receivedLate = overdueReceivables[0] || { count: 0, total: 0 }; const paidLate = overduePayables[0] || { count: 0, total: 0 };
+    const invoiceMonthTotal = invoicesMonth.reduce((sum, row) => sum + row.revenue, 0); const invoiceMonthCount = invoicesMonth.reduce((sum, row) => sum + row.invoices, 0);
+    res.json({ connected: Boolean(integration), syncing: Boolean(integration?.syncing), lastSyncedAt: integration?.lastSyncedAt || null, lastSyncError: integration?.lastSyncError || '', company: integration ? { name: integration.blingCompanyName || '', email: integration.blingCompanyEmail || '', document: integration.blingCompanyDocument || '' } : null, blingUser: integration ? { name: integration.blingUserName || '', email: integration.blingUserEmail || '' } : null, counts: { customers: importedCustomers, products, sellers: integration?.lastSyncCounts?.sellers || 0, orders: orderTotals[0]?.count || 0, receivables: receive.count, payables: pay.count, invoices: invoiceMonthCount }, revenueTotal: orderTotals[0]?.revenue || 0, revenueMonth: monthTotals[0]?.revenue || 0, ordersMonth: monthTotals[0]?.count || 0, monthly, daily, today: { orders: orderDay, receivables: receive, payables: pay, invoices: invoicesToday[0] || { count: 0, revenue: 0 } }, overdue: { receivables: receivedLate, payables: paidLate }, invoicesMonthly: invoicesMonth, invoicesDaily: invoicesDaily, invoiceMonthTotal, averageTicket: invoiceMonthCount ? invoiceMonthTotal / invoiceMonthCount : 0, sellerPerformance: sellerPerformance.map(item => ({ sellerId: item._id, sellerName: item.sellerName || '', orders: item.orders, revenue: item.revenue })) });
   } catch (error) { next(error); }
 }
 export async function disconnect(_req, res, next) {

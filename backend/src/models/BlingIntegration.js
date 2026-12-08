@@ -6,9 +6,14 @@ const blingIntegrationSchema = new mongoose.Schema({
   refreshToken: { type: String, required: true },
   expiresAt: { type: Date, required: true },
   connectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  blingCompanyName: String,
+  blingCompanyEmail: String,
+  blingCompanyDocument: String,
+  blingUserName: String,
+  blingUserEmail: String,
   lastSyncedAt: Date,
   syncing: { type: Boolean, default: false },
-  lastSyncCounts: { contacts: { type: Number, default: 0 }, products: { type: Number, default: 0 }, sellers: { type: Number, default: 0 }, orders: { type: Number, default: 0 } },
+  lastSyncCounts: { contacts: { type: Number, default: 0 }, products: { type: Number, default: 0 }, sellers: { type: Number, default: 0 }, orders: { type: Number, default: 0 }, receivables: { type: Number, default: 0 }, payables: { type: Number, default: 0 }, invoices: { type: Number, default: 0 } },
   lastSyncError: String
 }, { timestamps: true });
 

@@ -2,6 +2,8 @@ import Lead from '../models/Lead.js';
 import BlingIntegration from '../models/BlingIntegration.js';
 import BlingOrder from '../models/BlingOrder.js';
 import BlingProduct from '../models/BlingProduct.js';
+import BlingFinancialEntry from '../models/BlingFinancialEntry.js';
+import BlingInvoice from '../models/BlingInvoice.js';
 import User from '../models/User.js';
 import { getBlingAccessToken } from './blingTokens.js';
 
@@ -20,6 +22,20 @@ async function getPage(path, token, page, params = {}) {
   const data = body.data;
   return Array.isArray(data) ? data : data ? [data] : [];
 }
+async function getRecord(path, token, id) {
+  const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
+  const response = await fetch(`${API}${path}/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}/${id}.`);
+  return body.data || {};
+}
+async function getResource(path, token) {
+  const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
+  const response = await fetch(`${API}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}.`);
+  return body.data || {};
+}
 async function getAll(path, token, params = {}) {
   const all = [];
   for (let page = 1; page <= 100; page += 1) {
@@ -30,12 +46,32 @@ async function getAll(path, token, params = {}) {
   return all;
 }
 const first = (...values) => values.find(value => value !== undefined && value !== null && String(value).trim() !== '');
+const dateOrNull = value => { if (!value) return null; const date = new Date(value); return Number.isNaN(date.getTime()) ? null : date; };
+const statusText = (value, kind = '') => {
+  const raw = value?.valor ?? value?.descricao ?? value;
+  const code = Number(raw);
+  if (Number.isInteger(code)) {
+    const labels = kind === 'invoice'
+      ? { 1: 'Pendente', 2: 'Cancelada', 3: 'Aguardando recibo', 4: 'Rejeitada', 5: 'Autorizada', 6: 'Emitida DANFE', 7: 'Registrada', 8: 'Aguardando protocolo', 9: 'Denegada', 10: 'Consulta situação', 11: 'Bloqueada' }
+      : { 1: 'Em aberto', 2: kind === 'payable' ? 'Pago' : 'Recebido', 3: 'Parcialmente recebido', 4: 'Devolvido', 5: 'Cancelado' };
+    return labels[code] || String(raw);
+  }
+  return String(raw || '');
+};
 
 async function syncImpl(actorId) {
   const integration = await BlingIntegration.findOne({ key: 'formis' });
   if (!integration) throw new Error('Conecte a conta Bling antes de sincronizar.');
   integration.syncing = true; integration.lastSyncError = ''; await integration.save();
   const token = await getBlingAccessToken(integration);
+  const company = await getResource('/empresas/me', token).catch(error => {
+    console.warn('Bling: não foi possível consultar os dados da empresa:', error.message);
+    return {};
+  });
+  const blingUser = await getResource('/usuarios/me', token).catch(error => {
+    console.warn('Bling: não foi possível consultar o usuário autorizado:', error.message);
+    return {};
+  });
   const types = await getAll('/contatos/tipos', token);
   const customerTypeIds = types.filter(type => /cliente/i.test(type.descricao || type.nome || '')).map(type => type.id).filter(Boolean);
   if (!customerTypeIds.length) throw new Error('Não encontrei um tipo de contato “Cliente” no Bling. Confira os tipos de contato e o escopo de Contatos.');
@@ -56,6 +92,11 @@ async function syncImpl(actorId) {
   const products = await getAll('/produtos', token);
   const blingSellers = await getAll('/vendedores', token);
   const orders = await getAll('/pedidos/vendas', token);
+  const receivables = await getAll('/contas/receber', token);
+  const payables = await getAll('/contas/pagar', token);
+  const invoiceStart = new Date(); invoiceStart.setMonth(invoiceStart.getMonth() - 11); invoiceStart.setDate(1);
+  const invoiceStartKey = `${invoiceStart.getFullYear()}-${String(invoiceStart.getMonth() + 1).padStart(2, '0')}-01`;
+  const invoices = await getAll('/nfe', token, { dataEmissaoInicial: invoiceStartKey });
   const orderSellerById = new Map();
   for (const seller of blingSellers.filter(item => item.id)) {
     for (let page = 1; page <= 100; page += 1) {
@@ -75,9 +116,47 @@ async function syncImpl(actorId) {
     return { updateOne: { filter: { blingId: String(item.id) }, update: { $set: { number: String(item.numero || ''), contactId: String(item.contato?.id || ''), contactName: item.contato?.nome || '', sellerId: String(sellerId), sellerName, date: item.data ? new Date(item.data) : null, total: Number(item.total) || 0, status: situation, canceled: /cancelad/i.test(situation), syncedAt } }, upsert: true } };
   });
   if (orderOps.length) await BlingOrder.bulkWrite(orderOps, { ordered: false });
+  const financialOps = [];
+  for (const item of [...receivables.map(item => ({ ...item, kind: 'receivable' })), ...payables.map(item => ({ ...item, kind: 'payable' }))].filter(item => item.id)) {
+    const status = statusText(item.situacao, item.kind);
+    const amount = Number(first(item.valor, item.valorOriginal, item.total)) || 0;
+    let rawBalance = first(item.saldo, item.valorSaldo);
+    if (Number(item.situacao) === 3 && rawBalance === undefined) {
+      const detail = await getRecord(`/contas/${item.kind === 'receivable' ? 'receber' : 'pagar'}`, token, item.id);
+      rawBalance = first(detail.saldo, detail.valorSaldo);
+    }
+    const balance = /pago|recebid|baixad|cancelad/i.test(status) ? 0 : Math.max(0, Number(first(rawBalance, amount)) || 0);
+    financialOps.push({ updateOne: { filter: { kind: item.kind, blingId: String(item.id) }, update: { $set: { issueDate: dateOrNull(first(item.dataEmissao, item.data)), dueDate: dateOrNull(first(item.dataVencimento, item.vencimento)), amount, balance, status, contactId: String(item.contato?.id || item.cliente?.id || ''), contactName: item.contato?.nome || item.cliente?.nome || '', syncedAt } }, upsert: true } });
+  }
+  if (financialOps.length) await BlingFinancialEntry.bulkWrite(financialOps, { ordered: false });
+  const invoiceOps = [];
+  for (const item of invoices.filter(item => item.id)) {
+    const status = statusText(item.situacao, 'invoice');
+    let rawAmount = first(item.valorNota, item.valor, item.total, item.valorTotal);
+    let detailSyncedAt;
+    if (rawAmount === undefined) {
+      const existing = await BlingInvoice.findOne({ blingId: String(item.id) }).select('amount detailSyncedAt').lean();
+      if (existing?.detailSyncedAt || (Number(existing?.amount) > 0)) {
+        rawAmount = existing.amount;
+        detailSyncedAt = existing.detailSyncedAt;
+      } else {
+        const detail = await getRecord('/nfe', token, item.id);
+        rawAmount = first(detail.valorNota, detail.valor, detail.total, detail.valorTotal);
+        detailSyncedAt = syncedAt;
+      }
+    }
+    const canceled = /cancelad|denegad/i.test(status);
+    invoiceOps.push({ updateOne: { filter: { blingId: String(item.id) }, update: { $set: { number: String(item.numero || item.numeroDocumento || ''), issueDate: dateOrNull(first(item.dataEmissao, item.data)), amount: Number(rawAmount) || 0, status, type: String(first(item.tipo, item.tipoNota, '')), canceled, detailSyncedAt, syncedAt } }, upsert: true } });
+  }
+  if (invoiceOps.length) await BlingInvoice.bulkWrite(invoiceOps, { ordered: false });
   integration.lastSyncedAt = syncedAt;
+  integration.blingCompanyName = first(company.fantasia, company.nome, integration.blingCompanyName, '');
+  integration.blingCompanyEmail = first(company.email, integration.blingCompanyEmail, '');
+  integration.blingCompanyDocument = first(company.cnpj, company.cpf, integration.blingCompanyDocument, '');
+  integration.blingUserName = first(blingUser.nome, integration.blingUserName, '');
+  integration.blingUserEmail = first(blingUser.email, integration.blingUserEmail, '');
   integration.syncing = false;
-  integration.lastSyncCounts = { contacts: uniqueContacts.length, products: products.length, sellers: blingSellers.length, orders: orders.length };
+  integration.lastSyncCounts = { contacts: uniqueContacts.length, products: products.length, sellers: blingSellers.length, orders: orders.length, receivables: receivables.length, payables: payables.length, invoices: invoices.length };
   integration.lastSyncError = '';
   await integration.save();
   return { synced: true, lastSyncedAt: syncedAt, counts: integration.lastSyncCounts };
