@@ -1,0 +1,3 @@
+import mongoose from 'mongoose';
+const leadSchema = new mongoose.Schema({ name: { type: String, required: true }, company: String, email: String, phone: String, source: { type: String, default: 'Indicação' }, product: String, status: { type: String, enum: ['Quente', 'Morno', 'Frio', 'Ganho', 'Perdido'], default: 'Morno' }, stage: { type: String, enum: ['Novo lead', 'Qualificação', 'Proposta enviada', 'Negociação', 'Fechado'], default: 'Novo lead' }, value: { type: Number, default: 0 }, owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, nextFollowUp: Date, notes: String, history: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Interaction' }] }, { timestamps: true });
+export default mongoose.model('Lead', leadSchema);
