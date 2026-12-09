@@ -62,7 +62,7 @@ const statusText = (value, kind = '') => {
 async function syncImpl(actorId) {
   const integration = await BlingIntegration.findOne({ key: 'formis' });
   if (!integration) throw new Error('Conecte a conta Bling antes de sincronizar.');
-  integration.syncing = true; integration.lastSyncError = ''; await integration.save();
+  integration.syncing = true; integration.syncStartedAt = new Date(); integration.lastSyncError = ''; await integration.save();
   const token = await getBlingAccessToken(integration);
   const company = await getResource('/empresas/me', token).catch(error => {
     console.warn('Bling: não foi possível consultar os dados da empresa:', error.message);
@@ -162,6 +162,7 @@ async function syncImpl(actorId) {
   integration.blingUserName = first(blingUser.nome, integration.blingUserName, '');
   integration.blingUserEmail = first(blingUser.email, integration.blingUserEmail, '');
   integration.syncing = false;
+  integration.syncStartedAt = undefined;
   const previousCounts = integration.lastSyncCounts?.toObject?.() || integration.lastSyncCounts || {};
   const updatedCounts = { contacts: uniqueContacts.length, products: products.length, sellers: blingSellers.length, orders: orders.length, receivables: receivables.length, payables: payables.length, invoices: invoices.length };
   const errorKeyByCount = { contacts: 'clientes', sellers: 'vendedores', orders: 'pedidos' };
@@ -175,7 +176,7 @@ async function syncImpl(actorId) {
 export function syncFromBling(actorId) {
   if (activeSync) return activeSync;
   activeSync = syncImpl(actorId).catch(async error => {
-    await BlingIntegration.updateOne({ key: 'formis' }, { $set: { syncing: false, lastSyncError: error.message } });
+    await BlingIntegration.updateOne({ key: 'formis' }, { $set: { syncing: false, lastSyncError: error.message }, $unset: { syncStartedAt: 1 } });
     throw error;
   }).finally(() => { activeSync = null; });
   return activeSync;

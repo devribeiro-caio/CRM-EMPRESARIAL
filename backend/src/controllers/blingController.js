@@ -77,12 +77,18 @@ export async function listSellers(_req, res, next) {
 }
 export async function syncNow(req, res, next) {
   try {
-    const integration = await currentIntegration();
+    let integration = await currentIntegration();
     if (!integration) return res.json({ connected: false, skipped: true });
-    if (integration.syncing) return res.status(202).json({ syncing: true, started: false });
+    if (integration.syncing) {
+      const staleAfterMs = 30 * 60_000;
+      const startedAt = integration.syncStartedAt?.getTime();
+      if (startedAt && Date.now() - startedAt < staleAfterMs) return res.status(202).json({ syncing: true, started: false });
+      await BlingIntegration.updateOne({ key: 'formis' }, { $set: { syncing: false }, $unset: { syncStartedAt: 1 } });
+      integration = await currentIntegration();
+    }
     const interval = Math.max(1, Number(process.env.BLING_SYNC_INTERVAL_MINUTES) || 15) * 60_000;
     if (req.query.force !== 'true' && integration.lastSyncedAt && Date.now() - integration.lastSyncedAt.getTime() < interval) return res.json({ connected: true, skipped: true, lastSyncedAt: integration.lastSyncedAt, counts: integration.lastSyncCounts });
-    await BlingIntegration.updateOne({ key: 'formis' }, { $set: { syncing: true, lastSyncError: '' } });
+    await BlingIntegration.updateOne({ key: 'formis' }, { $set: { syncing: true, syncStartedAt: new Date(), lastSyncError: '' } });
     syncFromBling(req.user.id).catch(error => console.error('Bling sync solicitada:', error.message));
     res.status(202).json({ syncing: true, started: true });
   }
