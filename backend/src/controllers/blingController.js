@@ -5,7 +5,7 @@ import BlingProduct from '../models/BlingProduct.js';
 import BlingFinancialEntry from '../models/BlingFinancialEntry.js';
 import BlingInvoice from '../models/BlingInvoice.js';
 import Lead from '../models/Lead.js';
-import { syncFromBling } from '../services/blingSync.js';
+import { isBlingSyncActive, syncFromBling } from '../services/blingSync.js';
 import { encryptBlingToken, exchangeBlingToken, getBlingAccessToken } from '../services/blingTokens.js';
 
 const AUTHORIZE = 'https://bling.com.br/Api/v3/oauth/authorize';
@@ -80,9 +80,7 @@ export async function syncNow(req, res, next) {
     let integration = await currentIntegration();
     if (!integration) return res.json({ connected: false, skipped: true });
     if (integration.syncing) {
-      const staleAfterMs = 30 * 60_000;
-      const startedAt = integration.syncStartedAt?.getTime();
-      if (startedAt && Date.now() - startedAt < staleAfterMs) return res.status(202).json({ syncing: true, started: false });
+      if (isBlingSyncActive()) return res.status(202).json({ syncing: true, started: false });
       await BlingIntegration.updateOne({ key: 'formis' }, { $set: { syncing: false }, $unset: { syncStartedAt: 1 } });
       integration = await currentIntegration();
     }

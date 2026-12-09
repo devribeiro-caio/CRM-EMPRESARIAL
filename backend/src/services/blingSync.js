@@ -85,13 +85,37 @@ async function syncImpl(actorId) {
   for (const typeId of customerTypeIds) contacts.push(...await safeAll('clientes', '/contatos', { idTipoContato: typeId }));
   const uniqueContacts = [...new Map(contacts.filter(item => item.id).map(item => [String(item.id), item])).values()];
   const sellers = await User.find({ role: 'seller', active: true }).select('_id').lean(); let nextSeller = 0;
+  const contactIds = uniqueContacts.map(item => String(item.id));
+  const contactEmails = uniqueContacts.map(item => String(item.email || '').trim().toLowerCase()).filter(Boolean);
+  const existingLeads = contactIds.length
+    ? await Lead.find({ $or: [{ blingContactId: { $in: contactIds } }, ...(contactEmails.length ? [{ email: { $in: contactEmails } }] : [])] }).select('_id name email blingContactId').lean()
+    : [];
+  const leadByBlingId = new Map(existingLeads.filter(lead => lead.blingContactId).map(lead => [String(lead.blingContactId), lead]));
+  const leadByEmail = new Map(existingLeads.filter(lead => lead.email).map(lead => [String(lead.email).trim().toLowerCase(), lead]));
+  const plannedLeads = new Map();
+  const plannedByBlingId = new Map(leadByBlingId);
+  const plannedByEmail = new Map(leadByEmail);
   for (const item of uniqueContacts) {
-    const id = String(item.id); const name = first(item.nome, item.nomeFantasia, 'Contato Bling');
-    const data = { name, company: first(item.nomeFantasia, item.nome, ''), email: String(item.email || '').toLowerCase(), phone: first(item.celular, item.telefone, item.fone, ''), source: 'Bling', blingContactId: id };
-    let existing = await Lead.findOne({ blingContactId: id });
-    if (!existing && data.email) existing = await Lead.findOne({ email: data.email });
-    if (existing) { Object.assign(existing, data); if (!existing.blingContactId) existing.blingContactId = id; await existing.save(); }
-    else { const owner = sellers.length ? sellers[nextSeller++ % sellers.length]._id : actorId; await Lead.create({ ...data, stage: 'Novo lead', status: 'Morno', owner, notes: 'Importado e sincronizado do Bling.' }); }
+    const id = String(item.id); const email = String(item.email || '').trim().toLowerCase();
+    const data = { name: first(item.nome, item.nomeFantasia, 'Contato Bling'), company: first(item.nomeFantasia, item.nome, ''), email, phone: first(item.celular, item.telefone, item.fone, ''), source: 'Bling', blingContactId: id };
+    let target = plannedByBlingId.get(id) || (email ? plannedByEmail.get(email) : null);
+    if (!target) {
+      const existing = leadByBlingId.get(id) || (email ? leadByEmail.get(email) : null);
+      const owner = existing ? undefined : sellers.length ? sellers[nextSeller++ % sellers.length]._id : actorId;
+      target = { existing, initialBlingId: id, owner, data: null };
+      plannedLeads.set(existing ? `lead:${existing._id}` : `new:${id}`, target);
+    }
+    target.data = data;
+    plannedByBlingId.set(id, target);
+    if (email) plannedByEmail.set(email, target);
+  }
+  const leadOps = [...plannedLeads.values()].map(target => ({ updateOne: {
+    filter: target.existing ? { _id: target.existing._id } : { blingContactId: target.initialBlingId },
+    update: { $set: target.data, ...(!target.existing ? { $setOnInsert: { stage: 'Novo lead', status: 'Morno', owner: target.owner, notes: 'Importado e sincronizado do Bling.' } } : {}) },
+    upsert: !target.existing
+  } }));
+  for (let offset = 0; offset < leadOps.length; offset += 500) {
+    await Lead.bulkWrite(leadOps.slice(offset, offset + 500), { ordered: false });
   }
 
   const products = await safeAll('produtos', '/produtos');
@@ -180,4 +204,8 @@ export function syncFromBling(actorId) {
     throw error;
   }).finally(() => { activeSync = null; });
   return activeSync;
+}
+
+export function isBlingSyncActive() {
+  return Boolean(activeSync);
 }
