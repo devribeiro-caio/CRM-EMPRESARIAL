@@ -21,6 +21,12 @@ services:
           envVarKey: RENDER_EXTERNAL_URL
       - key: BLING_TOKEN_ENCRYPTION_KEY
         generateValue: true
+      - key: ZAPPLATAFORMA_API_URL
+        value: https://api-formis.zapplataforma.chat
+      - key: ZAPPLATAFORMA_API_KEY
+        sync: false
+      - key: ZAPPLATAFORMA_CONNECTION_FROM
+        value: "0"
 
   - type: web
     name: formis-crm-web
