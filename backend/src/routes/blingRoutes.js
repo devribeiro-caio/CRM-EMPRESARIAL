@@ -4,10 +4,10 @@ import { callback, connect, disconnect, listResource, listSellers, status, summa
 
 const router = Router();
 router.get('/callback', callback);
+router.get('/summary', authenticate, authorize('admin', 'manager', 'seller'), summary);
 router.use(authenticate, authorize('admin', 'manager'));
 router.get('/status', status);
 router.get('/connect', connect);
-router.get('/summary', summary);
 router.get('/sellers', listSellers);
 router.post('/sync', syncNow);
 router.get('/:resource', listResource);

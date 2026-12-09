@@ -5,6 +5,7 @@ import BlingProduct from '../models/BlingProduct.js';
 import BlingFinancialEntry from '../models/BlingFinancialEntry.js';
 import BlingInvoice from '../models/BlingInvoice.js';
 import Lead from '../models/Lead.js';
+import User from '../models/User.js';
 import { isBlingSyncActive, syncFromBling } from '../services/blingSync.js';
 import { encryptBlingToken, exchangeBlingToken, getBlingAccessToken } from '../services/blingTokens.js';
 
@@ -103,6 +104,18 @@ export async function summary(req, res, next) {
     const dailyStart = new Date(todayStart); dailyStart.setUTCDate(dailyStart.getUTCDate() - 29);
     const dateGroup = format => ({ $dateToString: { format, date: '$date', timezone } });
     const invoiceDateGroup = format => ({ $dateToString: { format, date: '$issueDate', timezone } });
+    if (req.user?.role === 'seller') {
+      const user = await User.findById(req.user.id).select('blingSellerId').lean();
+      const sellerId = String(user?.blingSellerId || '');
+      if (!sellerId) return res.json({ connected: Boolean(integration), syncing: Boolean(integration?.syncing), lastSyncedAt: integration?.lastSyncedAt || null, sellerLinked: false, ordersMonth: 0, revenueMonth: 0, today: { orders: { total: 0, inProgress: 0, completed: 0, canceled: 0, revenue: 0 } } });
+      const sellerMatch = { sellerId, canceled: false };
+      const [monthOrders, todayOrders] = await Promise.all([
+        BlingOrder.aggregate([{ $match: { ...sellerMatch, date: { $gte: monthStart } } }, { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$total' } } }]),
+        BlingOrder.aggregate([{ $match: { sellerId, date: { $gte: todayStart, $lt: todayEnd } } }, { $group: { _id: { canceled: '$canceled', status: '$status' }, orders: { $sum: 1 }, revenue: { $sum: '$total' } } }])
+      ]);
+      const todaySummary = todayOrders.reduce((acc, row) => { const status = String(row._id?.status || ''); if (row._id?.canceled || /cancelad/i.test(status)) acc.canceled += row.orders; else if (/atendid|conclu|finaliz|entregue/i.test(status)) acc.completed += row.orders; else acc.inProgress += row.orders; acc.total += row.orders; acc.revenue += row.revenue; return acc; }, { total: 0, inProgress: 0, completed: 0, canceled: 0, revenue: 0 });
+      return res.json({ connected: Boolean(integration), syncing: Boolean(integration?.syncing), lastSyncedAt: integration?.lastSyncedAt || null, sellerLinked: true, ordersMonth: monthOrders[0]?.count || 0, revenueMonth: monthOrders[0]?.revenue || 0, today: { orders: todaySummary } });
+    }
     const [orderTotals, monthTotals, products, importedCustomers, monthly, daily, sellerPerformance, todayOrdersByStatus, receivables, payables, overdueReceivables, overduePayables, invoicesMonth, invoicesDaily, invoicesToday] = await Promise.all([
       BlingOrder.aggregate([{ $match: { canceled: false } }, { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$total' } } }]),
       BlingOrder.aggregate([{ $match: { canceled: false, date: { $gte: monthStart } } }, { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$total' } } }]),
