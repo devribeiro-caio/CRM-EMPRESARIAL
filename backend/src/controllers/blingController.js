@@ -4,6 +4,8 @@ import BlingOrder from '../models/BlingOrder.js';
 import BlingProduct from '../models/BlingProduct.js';
 import BlingFinancialEntry from '../models/BlingFinancialEntry.js';
 import BlingInvoice from '../models/BlingInvoice.js';
+import BlingStock from '../models/BlingStock.js';
+import BlingPurchase from '../models/BlingPurchase.js';
 import Lead from '../models/Lead.js';
 import User from '../models/User.js';
 import { isBlingSyncActive, syncFromBling } from '../services/blingSync.js';
@@ -11,7 +13,7 @@ import { blingApiRequest, encryptBlingToken, exchangeBlingToken } from '../servi
 
 const AUTHORIZE = 'https://bling.com.br/Api/v3/oauth/authorize';
 const API = 'https://api.bling.com.br/Api/v3';
-const resources = { clientes: '/contatos', produtos: '/produtos', pedidos: '/pedidos/vendas', vendedores: '/vendedores' };
+const resources = { clientes: '/contatos', produtos: '/produtos', pedidos: '/pedidos/vendas', vendedores: '/vendedores', compras: '/pedidos/compras', estoque: '/estoques/saldos' };
 
 function credentials() {
   const { BLING_CLIENT_ID, BLING_CLIENT_SECRET } = process.env;
@@ -115,7 +117,7 @@ export async function summary(req, res, next) {
       const todaySummary = todayOrders.reduce((acc, row) => { const status = String(row._id?.status || ''); if (row._id?.canceled || /cancelad/i.test(status)) acc.canceled += row.orders; else if (/atendid|conclu|finaliz|entregue/i.test(status)) acc.completed += row.orders; else acc.inProgress += row.orders; acc.total += row.orders; acc.revenue += row.revenue; return acc; }, { total: 0, inProgress: 0, completed: 0, canceled: 0, revenue: 0 });
       return res.json({ connected: Boolean(integration), syncing: Boolean(integration?.syncing), lastSyncedAt: integration?.lastSyncedAt || null, sellerLinked: true, ordersMonth: monthOrders[0]?.count || 0, revenueMonth: monthOrders[0]?.revenue || 0, today: { orders: todaySummary } });
     }
-    const [orderTotals, monthTotals, products, importedCustomers, monthly, daily, sellerPerformance, todayOrdersByStatus, receivables, payables, overdueReceivables, overduePayables, invoicesMonth, invoicesDaily, invoicesToday] = await Promise.all([
+    const [orderTotals, monthTotals, products, importedCustomers, monthly, daily, sellerPerformance, todayOrdersByStatus, receivables, payables, overdueReceivables, overduePayables, invoicesMonth, invoicesDaily, invoicesToday, stockSummary, purchasesMonth, purchaseCount] = await Promise.all([
       BlingOrder.aggregate([{ $match: { canceled: false } }, { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$total' } } }]),
       BlingOrder.aggregate([{ $match: { canceled: false, date: { $gte: monthStart } } }, { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$total' } } }]),
       BlingProduct.countDocuments(),
@@ -130,13 +132,16 @@ export async function summary(req, res, next) {
       BlingFinancialEntry.aggregate([{ $match: { kind: 'payable', balance: { $gt: 0 }, dueDate: { $lt: todayStart } } }, { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$balance' } } }]),
       BlingInvoice.aggregate([{ $match: { canceled: false, status: { $in: ['Autorizada', 'Emitida DANFE'] }, issueDate: { $gte: start } } }, { $group: { _id: invoiceDateGroup('%Y-%m'), revenue: { $sum: '$amount' }, invoices: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
       BlingInvoice.aggregate([{ $match: { canceled: false, status: { $in: ['Autorizada', 'Emitida DANFE'] }, issueDate: { $gte: dailyStart } } }, { $group: { _id: invoiceDateGroup('%Y-%m-%d'), revenue: { $sum: '$amount' }, invoices: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
-      BlingInvoice.aggregate([{ $match: { canceled: false, status: { $in: ['Autorizada', 'Emitida DANFE'] }, issueDate: { $gte: todayStart, $lt: todayEnd } } }, { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$amount' } } }])
+      BlingInvoice.aggregate([{ $match: { canceled: false, status: { $in: ['Autorizada', 'Emitida DANFE'] }, issueDate: { $gte: todayStart, $lt: todayEnd } } }, { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$amount' } } }]),
+      BlingStock.aggregate([{ $group: { _id: null, products: { $sum: 1 }, physical: { $sum: '$physical' }, available: { $sum: '$available' }, outOfStock: { $sum: { $cond: [{ $lte: ['$available', 0] }, 1, 0] } } } }]),
+      BlingPurchase.aggregate([{ $match: { canceled: false, date: { $gte: monthStart, $lt: todayEnd } } }, { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$total' } } }]),
+      BlingPurchase.countDocuments({ canceled: false })
     ]);
     const orderDay = todayOrdersByStatus.reduce((acc, row) => { const status = String(row._id?.status || ''); if (row._id?.canceled || /cancelad/i.test(status)) acc.canceled += row.orders; else if (/atendid|conclu|finaliz|entregue/i.test(status)) acc.completed += row.orders; else acc.inProgress += row.orders; acc.total += row.orders; acc.revenue += row.revenue; return acc; }, { total: 0, inProgress: 0, completed: 0, canceled: 0, revenue: 0 });
     const receive = receivables[0] || { count: 0, total: 0 }; const pay = payables[0] || { count: 0, total: 0 }; const receivedLate = overdueReceivables[0] || { count: 0, total: 0 }; const paidLate = overduePayables[0] || { count: 0, total: 0 };
     const invoiceMonthTotal = invoicesMonth.reduce((sum, row) => sum + row.revenue, 0); const invoiceMonthCount = invoicesMonth.reduce((sum, row) => sum + row.invoices, 0);
     const canViewAdminCharts = req.user?.role === 'admin';
-    res.json({ connected: Boolean(integration), syncing: Boolean(integration?.syncing), lastSyncedAt: integration?.lastSyncedAt || null, lastSyncError: integration?.lastSyncError || '', lastSyncErrors: integration?.lastSyncErrors || {}, company: integration ? { name: integration.blingCompanyName || '', email: integration.blingCompanyEmail || '', document: integration.blingCompanyDocument || '' } : null, blingUser: integration ? { name: integration.blingUserName || '', email: integration.blingUserEmail || '' } : null, counts: { customers: importedCustomers, products, sellers: integration?.lastSyncCounts?.sellers || 0, orders: orderTotals[0]?.count || 0, receivables: receive.count, payables: pay.count, invoices: invoiceMonthCount }, revenueTotal: orderTotals[0]?.revenue || 0, revenueMonth: monthTotals[0]?.revenue || 0, ordersMonth: monthTotals[0]?.count || 0, monthly: canViewAdminCharts ? monthly : [], daily: canViewAdminCharts ? daily : [], today: { orders: orderDay, receivables: receive, payables: pay, invoices: invoicesToday[0] || { count: 0, revenue: 0 } }, overdue: { receivables: receivedLate, payables: paidLate }, invoicesMonthly: canViewAdminCharts ? invoicesMonth : [], invoicesDaily: canViewAdminCharts ? invoicesDaily : [], invoiceMonthTotal, averageTicket: invoiceMonthCount ? invoiceMonthTotal / invoiceMonthCount : 0, sellerPerformance: canViewAdminCharts ? sellerPerformance.map(item => ({ sellerId: item._id, sellerName: item.sellerName || '', orders: item.orders, revenue: item.revenue })) : [] });
+    res.json({ connected: Boolean(integration), syncing: Boolean(integration?.syncing), lastSyncedAt: integration?.lastSyncedAt || null, lastSyncError: integration?.lastSyncError || '', lastSyncErrors: integration?.lastSyncErrors || {}, company: integration ? { name: integration.blingCompanyName || '', email: integration.blingCompanyEmail || '', document: integration.blingCompanyDocument || '' } : null, blingUser: integration ? { name: integration.blingUserName || '', email: integration.blingUserEmail || '' } : null, counts: { customers: importedCustomers, products, sellers: integration?.lastSyncCounts?.sellers || 0, orders: orderTotals[0]?.count || 0, purchases: purchaseCount, stockProducts: stockSummary[0]?.products || 0, receivables: receive.count, payables: pay.count, invoices: invoiceMonthCount }, stock: stockSummary[0] || { products: 0, physical: 0, available: 0, outOfStock: 0 }, purchases: purchasesMonth[0] || { count: 0, total: 0 }, revenueTotal: orderTotals[0]?.revenue || 0, revenueMonth: monthTotals[0]?.revenue || 0, ordersMonth: monthTotals[0]?.count || 0, monthly: canViewAdminCharts ? monthly : [], daily: canViewAdminCharts ? daily : [], today: { orders: orderDay, receivables: receive, payables: pay, invoices: invoicesToday[0] || { count: 0, revenue: 0 } }, overdue: { receivables: receivedLate, payables: paidLate }, invoicesMonthly: canViewAdminCharts ? invoicesMonth : [], invoicesDaily: canViewAdminCharts ? invoicesDaily : [], invoiceMonthTotal, averageTicket: invoiceMonthCount ? invoiceMonthTotal / invoiceMonthCount : 0, sellerPerformance: canViewAdminCharts ? sellerPerformance.map(item => ({ sellerId: item._id, sellerName: item.sellerName || '', orders: item.orders, revenue: item.revenue })) : [] });
   } catch (error) { next(error); }
 }
 export async function disconnect(_req, res, next) {

@@ -4,6 +4,8 @@ import BlingOrder from '../models/BlingOrder.js';
 import BlingProduct from '../models/BlingProduct.js';
 import BlingFinancialEntry from '../models/BlingFinancialEntry.js';
 import BlingInvoice from '../models/BlingInvoice.js';
+import BlingStock from '../models/BlingStock.js';
+import BlingPurchase from '../models/BlingPurchase.js';
 import User from '../models/User.js';
 import { blingApiRequest, getBlingAccessToken } from './blingTokens.js';
 
@@ -50,6 +52,14 @@ const numericMoney = (...values) => {
     if (value === undefined || value === null || value === '') continue;
     const parsed = Number(value);
     if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return undefined;
+};
+const numericValue = (...values) => {
+  for (const value of values) {
+    if (value === undefined || value === null || value === '') continue;
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
   }
   return undefined;
 };
@@ -133,6 +143,8 @@ async function syncImpl(actorId) {
   const products = await safeAll('produtos', '/produtos');
   const blingSellers = await safeAll('vendedores', '/vendedores');
   const orders = await safeAll('pedidos', '/pedidos/vendas');
+  const purchases = await safeAll('purchases', '/pedidos/compras');
+  const stockBalances = await safeAll('stock', '/estoques/saldos');
   const receivables = await safeAll('receivables', '/contas/receber');
   const payables = await safeAll('payables', '/contas/pagar');
   const invoiceStart = new Date(); invoiceStart.setMonth(invoiceStart.getMonth() - 11); invoiceStart.setDate(1);
@@ -151,6 +163,19 @@ async function syncImpl(actorId) {
     return { updateOne: { filter: { blingId: String(item.id) }, update: { $set: { number: String(item.numero || ''), contactId: String(item.contato?.id || ''), contactName: item.contato?.nome || '', sellerId: String(sellerId), sellerName, date: item.data ? new Date(item.data) : null, total: Number(item.total) || 0, status: situation, canceled: /cancelad/i.test(situation), syncedAt } }, upsert: true } };
   });
   if (orderOps.length) await BlingOrder.bulkWrite(orderOps, { ordered: false });
+  const purchaseOps = purchases.filter(item => item.id).map(item => {
+    const situation = String(item.situacao?.valor || item.situacao?.descricao || item.situacao || '');
+    const supplier = item.contato || item.fornecedor || {};
+    return { updateOne: { filter: { blingId: String(item.id) }, update: { $set: { number: String(item.numero || item.numeroCompra || ''), supplierId: String(supplier.id || ''), supplierName: supplier.nome || item.nomeFornecedor || '', date: dateOrNull(first(item.data, item.dataEmissao, item.dataPrevista)), total: numericMoney(item.total, item.valorTotal) || 0, status: situation, canceled: /cancelad/i.test(situation), syncedAt } }, upsert: true } };
+  });
+  if (purchaseOps.length) await BlingPurchase.bulkWrite(purchaseOps, { ordered: false });
+  const stockOps = stockBalances.filter(item => item.produto?.id || item.idProduto).map(item => {
+    const product = item.produto || {};
+    const physical = numericValue(item.saldoFisicoTotal, item.saldoFisico, item.estoqueAtual) || 0;
+    const available = numericValue(item.saldoVirtualTotal, item.saldoVirtual, item.estoqueDisponivel);
+    return { updateOne: { filter: { blingProductId: String(product.id || item.idProduto) }, update: { $set: { name: product.nome || item.nome || '', code: product.codigo || item.codigo || '', physical, available: available ?? physical, syncedAt } }, upsert: true } };
+  });
+  if (stockOps.length) await BlingStock.bulkWrite(stockOps, { ordered: false });
   const financialOps = [];
   for (const item of [...receivables.map(item => ({ ...item, kind: 'receivable' })), ...payables.map(item => ({ ...item, kind: 'payable' }))].filter(item => item.id)) {
     const status = statusText(item.situacao, item.kind);
@@ -220,7 +245,7 @@ async function syncImpl(actorId) {
   integration.syncing = false;
   integration.syncStartedAt = undefined;
   const previousCounts = integration.lastSyncCounts?.toObject?.() || integration.lastSyncCounts || {};
-  const updatedCounts = { contacts: uniqueContacts.length, products: products.length, sellers: blingSellers.length, orders: orders.length, receivables: receivables.length, payables: payables.length, invoices: invoices.length };
+  const updatedCounts = { contacts: uniqueContacts.length, products: products.length, sellers: blingSellers.length, orders: orders.length, purchases: purchases.length, stock: stockBalances.length, receivables: receivables.length, payables: payables.length, invoices: invoices.length };
   const errorKeyByCount = { contacts: 'clientes', sellers: 'vendedores', orders: 'pedidos' };
   integration.lastSyncCounts = Object.fromEntries(Object.entries(updatedCounts).map(([key, value]) => [key, syncErrors[errorKeyByCount[key] || key] ? previousCounts[key] || 0 : value]));
   integration.lastSyncErrors = syncErrors;
