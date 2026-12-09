@@ -11,12 +11,13 @@ const API = 'https://api.bling.com.br/Api/v3';
 let activeSync;
 let lastRequestAt = 0;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const requestBling = (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(20_000) });
 
 async function getPage(path, token, page, params = {}) {
   const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
   const url = new URL(`${API}${path}`); url.searchParams.set('pagina', String(page)); url.searchParams.set('limite', '100');
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
-  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+  const response = await requestBling(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}.`);
   const data = body.data;
@@ -24,14 +25,14 @@ async function getPage(path, token, page, params = {}) {
 }
 async function getRecord(path, token, id) {
   const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
-  const response = await fetch(`${API}${path}/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+  const response = await requestBling(`${API}${path}/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}/${id}.`);
   return body.data || {};
 }
 async function getResource(path, token) {
   const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
-  const response = await fetch(`${API}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+  const response = await requestBling(`${API}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}.`);
   return body.data || {};
@@ -74,7 +75,12 @@ async function syncImpl(actorId) {
   });
   const syncErrors = {};
   const safeAll = async (key, path, params = {}) => {
-    try { return await getAll(path, token, params); }
+    const startedAt = Date.now();
+    try {
+      const rows = await getAll(path, token, params);
+      console.log(`Bling sync ${key}: ${rows.length} registros em ${Math.round((Date.now() - startedAt) / 1000)}s`);
+      return rows;
+    }
     catch (error) { syncErrors[key] = error.message; console.error(`Bling sync ${key}:`, error.message); return []; }
   };
   const types = await safeAll('clientes', '/contatos/tipos');
@@ -126,6 +132,7 @@ async function syncImpl(actorId) {
   const invoiceStart = new Date(); invoiceStart.setMonth(invoiceStart.getMonth() - 11); invoiceStart.setDate(1);
   const invoiceStartKey = `${invoiceStart.getFullYear()}-${String(invoiceStart.getMonth() + 1).padStart(2, '0')}-01`;
   const invoices = await safeAll('invoices', '/nfe', { dataEmissaoInicial: invoiceStartKey });
+  console.log(`Bling sync: listagem concluída; ${uniqueContacts.length} clientes, ${products.length} produtos, ${orders.length} pedidos, ${invoices.length} NF-e`);
   const sellerNamesById = new Map(blingSellers.filter(item => item.id).map(item => [String(item.id), item.contato?.nome || item.nomeContato || item.nome || `Vendedor ${item.id}`]));
   const syncedAt = new Date();
   const productOps = products.filter(item => item.id).map(item => ({ updateOne: { filter: { blingId: String(item.id) }, update: { $set: { name: item.nome || '', code: item.codigo || '', price: Number(item.preco) || 0, active: item.situacao === 'A', syncedAt } }, upsert: true } }));
@@ -154,16 +161,26 @@ async function syncImpl(actorId) {
   }
   if (financialOps.length) await BlingFinancialEntry.bulkWrite(financialOps, { ordered: false });
   const invoiceOps = [];
+  const invoiceIds = invoices.filter(item => item.id).map(item => String(item.id));
+  const existingInvoices = invoiceIds.length
+    ? await BlingInvoice.find({ blingId: { $in: invoiceIds } }).select('blingId amount detailSyncedAt').lean()
+    : [];
+  const invoiceById = new Map(existingInvoices.map(item => [String(item.blingId), item]));
+  const invoiceDetailLimit = 100;
+  let invoiceDetailsFetched = 0;
   for (const item of invoices.filter(item => item.id)) {
     const status = statusText(item.situacao, 'invoice');
+    const existing = invoiceById.get(String(item.id));
     let rawAmount = first(item.valorNota, item.valor, item.total, item.valorTotal);
     let detailSyncedAt;
     if (rawAmount === undefined) {
-      const existing = await BlingInvoice.findOne({ blingId: String(item.id) }).select('amount detailSyncedAt').lean();
       if (existing?.detailSyncedAt || (Number(existing?.amount) > 0)) {
         rawAmount = existing.amount;
         detailSyncedAt = existing.detailSyncedAt;
+      } else if (invoiceDetailsFetched >= invoiceDetailLimit) {
+        rawAmount = Number(existing?.amount) || 0;
       } else {
+        invoiceDetailsFetched += 1;
         try {
           const detail = await getRecord('/nfe', token, item.id);
           rawAmount = first(detail.valorNota, detail.valor, detail.total, detail.valorTotal);
@@ -179,6 +196,7 @@ async function syncImpl(actorId) {
     invoiceOps.push({ updateOne: { filter: { blingId: String(item.id) }, update: { $set: { number: String(item.numero || item.numeroDocumento || ''), issueDate: dateOrNull(first(item.dataEmissao, item.data)), amount: Number(rawAmount) || 0, status, type: String(first(item.tipo, item.tipoNota, '')), canceled, detailSyncedAt, syncedAt } }, upsert: true } });
   }
   if (invoiceOps.length) await BlingInvoice.bulkWrite(invoiceOps, { ordered: false });
+  console.log(`Bling sync: ${invoiceDetailsFetched} detalhes de NF-e consultados (limite ${invoiceDetailLimit} por execução)`);
   integration.lastSyncedAt = syncedAt;
   integration.blingCompanyName = first(company.fantasia, company.nome, integration.blingCompanyName, '');
   integration.blingCompanyEmail = first(company.email, integration.blingCompanyEmail, '');
