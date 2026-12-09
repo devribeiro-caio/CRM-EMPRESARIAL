@@ -45,6 +45,14 @@ async function getAll(path, integration, params = {}) {
   return all;
 }
 const first = (...values) => values.find(value => value !== undefined && value !== null && String(value).trim() !== '');
+const numericMoney = (...values) => {
+  for (const value of values) {
+    if (value === undefined || value === null || value === '') continue;
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return undefined;
+};
 const dateOrNull = value => { if (!value) return null; const date = new Date(value); return Number.isNaN(date.getTime()) ? null : date; };
 const statusText = (value, kind = '') => {
   const raw = value?.valor ?? value?.descricao ?? value;
@@ -146,15 +154,23 @@ async function syncImpl(actorId) {
   const financialOps = [];
   for (const item of [...receivables.map(item => ({ ...item, kind: 'receivable' })), ...payables.map(item => ({ ...item, kind: 'payable' }))].filter(item => item.id)) {
     const status = statusText(item.situacao, item.kind);
-    const amount = Number(first(item.valor, item.valorOriginal, item.total)) || 0;
-    let rawBalance = first(item.saldo, item.valorSaldo);
-    if (Number(item.situacao) === 3 && rawBalance === undefined) {
+    const situationCode = Number(item.situacao?.valor ?? item.situacao?.id ?? item.situacao);
+    const isOpen = situationCode === 1 || /em aberto/i.test(status);
+    const isPartial = [3, 6].includes(situationCode) || /parcial/i.test(status);
+    const amount = numericMoney(item.valor, item.valorOriginal, item.total) || 0;
+    let balance = numericMoney(item.valorSaldo, item.saldoAtual, item.saldo);
+    if (isPartial && balance === undefined) {
       try {
         const detail = await getRecord(`/contas/${item.kind === 'receivable' ? 'receber' : 'pagar'}`, integration, item.id);
-        rawBalance = first(detail.saldo, detail.valorSaldo);
+        balance = numericMoney(detail.valorSaldo, detail.saldoAtual, detail.saldo);
+        if (balance === undefined && Array.isArray(detail.pagamentos)) {
+          const paid = detail.pagamentos.reduce((sum, payment) => sum + (numericMoney(payment.valorRecebido, payment.valorPago, payment.valor) || 0), 0);
+          balance = Math.max(0, amount - paid);
+        }
       } catch (error) { syncErrors[item.kind === 'receivable' ? 'receivables' : 'payables'] = error.message; }
     }
-    const balance = /pago|recebid|baixad|cancelad/i.test(status) ? 0 : Math.max(0, Number(first(rawBalance, amount)) || 0);
+    if (balance === undefined) balance = isOpen ? amount : 0;
+    if ((!isOpen && !isPartial) || /pago|recebid|baixad|cancelad|devolvid/i.test(status)) balance = 0;
     financialOps.push({ updateOne: { filter: { kind: item.kind, blingId: String(item.id) }, update: { $set: { issueDate: dateOrNull(first(item.dataEmissao, item.data)), dueDate: dateOrNull(first(item.dataVencimento, item.vencimento)), amount, balance, status, contactId: String(item.contato?.id || item.cliente?.id || ''), contactName: item.contato?.nome || item.cliente?.nome || '', syncedAt } }, upsert: true } });
   }
   if (financialOps.length) await BlingFinancialEntry.bulkWrite(financialOps, { ordered: false });
