@@ -7,7 +7,7 @@ import BlingInvoice from '../models/BlingInvoice.js';
 import Lead from '../models/Lead.js';
 import User from '../models/User.js';
 import { isBlingSyncActive, syncFromBling } from '../services/blingSync.js';
-import { encryptBlingToken, exchangeBlingToken, getBlingAccessToken } from '../services/blingTokens.js';
+import { blingApiRequest, encryptBlingToken, exchangeBlingToken } from '../services/blingTokens.js';
 
 const AUTHORIZE = 'https://bling.com.br/Api/v3/oauth/authorize';
 const API = 'https://api.bling.com.br/Api/v3';
@@ -50,7 +50,7 @@ export async function listResource(req, res, next) {
     const path = resources[req.params.resource]; if (!path) return res.status(404).json({ message: 'Recurso do Bling não disponível.' });
     const record = await currentIntegration(); if (!record) return res.status(409).json({ message: 'Conecte a conta Bling primeiro.' });
     const url = new URL(`${API}${path}`); url.searchParams.set('pagina', String(Math.max(1, Number(req.query.pagina) || 1))); url.searchParams.set('limite', String(Math.min(100, Math.max(1, Number(req.query.limite) || 20))));
-    const response = await fetch(url, { headers: { Authorization: `Bearer ${await getBlingAccessToken(record)}`, Accept: 'application/json' } });
+    const response = await blingApiRequest(record, url, { headers: { Accept: 'application/json' } });
     const body = await response.json(); if (!response.ok) return res.status(response.status).json({ message: body.error?.description || body.message || 'Falha ao consultar o Bling.' });
     res.json(body);
   } catch (error) { next(error); }
@@ -59,12 +59,11 @@ export async function listSellers(_req, res, next) {
   try {
     const record = await currentIntegration();
     if (!record) return res.status(409).json({ message: 'Conecte a conta Bling primeiro.' });
-    const token = await getBlingAccessToken(record);
     const sellers = [];
     for (let page = 1; page <= 100; page += 1) {
       if (page > 1) await new Promise(resolve => setTimeout(resolve, 350));
       const url = new URL(`${API}/vendedores`); url.searchParams.set('pagina', String(page)); url.searchParams.set('limite', '100');
-      const response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+      const response = await blingApiRequest(record, url, { headers: { Accept: 'application/json' } });
       const body = await response.json();
       if (!response.ok) return res.status(response.status).json({ message: `Bling HTTP ${response.status}: ${body.error?.description || body.message || 'Falha ao consultar vendedores.'}` });
       const raw = body.data; const rows = Array.isArray(raw) ? raw : raw ? [raw] : []; sellers.push(...rows);

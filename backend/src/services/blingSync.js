@@ -5,43 +5,41 @@ import BlingProduct from '../models/BlingProduct.js';
 import BlingFinancialEntry from '../models/BlingFinancialEntry.js';
 import BlingInvoice from '../models/BlingInvoice.js';
 import User from '../models/User.js';
-import { getBlingAccessToken } from './blingTokens.js';
+import { blingApiRequest, getBlingAccessToken } from './blingTokens.js';
 
 const API = 'https://api.bling.com.br/Api/v3';
 let activeSync;
 let lastRequestAt = 0;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const requestBling = (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(20_000) });
-
-async function getPage(path, token, page, params = {}) {
+async function getPage(path, integration, page, params = {}) {
   const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
   const url = new URL(`${API}${path}`); url.searchParams.set('pagina', String(page)); url.searchParams.set('limite', '100');
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
-  const response = await requestBling(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+  const response = await blingApiRequest(integration, url, { headers: { Accept: 'application/json' } });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}.`);
   const data = body.data;
   return Array.isArray(data) ? data : data ? [data] : [];
 }
-async function getRecord(path, token, id) {
+async function getRecord(path, integration, id) {
   const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
-  const response = await requestBling(`${API}${path}/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+  const response = await blingApiRequest(integration, `${API}${path}/${encodeURIComponent(id)}`, { headers: { Accept: 'application/json' } });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}/${id}.`);
   return body.data || {};
 }
-async function getResource(path, token) {
+async function getResource(path, integration) {
   const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
-  const response = await requestBling(`${API}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+  const response = await blingApiRequest(integration, `${API}${path}`, { headers: { Accept: 'application/json' } });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}.`);
   return body.data || {};
 }
-async function getAll(path, token, params = {}) {
+async function getAll(path, integration, params = {}) {
   const all = [];
   for (let page = 1; page <= 100; page += 1) {
     if (page > 1) await pause(350);
-    const data = await getPage(path, token, page, params); all.push(...data);
+    const data = await getPage(path, integration, page, params); all.push(...data);
     if (data.length < 100) break;
   }
   return all;
@@ -64,12 +62,12 @@ async function syncImpl(actorId) {
   const integration = await BlingIntegration.findOne({ key: 'formis' });
   if (!integration) throw new Error('Conecte a conta Bling antes de sincronizar.');
   integration.syncing = true; integration.syncStartedAt = new Date(); integration.lastSyncError = ''; await integration.save();
-  const token = await getBlingAccessToken(integration);
-  const company = await getResource('/empresas/me', token).catch(error => {
+  await getBlingAccessToken(integration);
+  const company = await getResource('/empresas/me', integration).catch(error => {
     console.warn('Bling: não foi possível consultar os dados da empresa:', error.message);
     return {};
   });
-  const blingUser = await getResource('/usuarios/me', token).catch(error => {
+  const blingUser = await getResource('/usuarios/me', integration).catch(error => {
     console.warn('Bling: não foi possível consultar o usuário autorizado:', error.message);
     return {};
   });
@@ -77,7 +75,7 @@ async function syncImpl(actorId) {
   const safeAll = async (key, path, params = {}) => {
     const startedAt = Date.now();
     try {
-      const rows = await getAll(path, token, params);
+      const rows = await getAll(path, integration, params);
       console.log(`Bling sync ${key}: ${rows.length} registros em ${Math.round((Date.now() - startedAt) / 1000)}s`);
       return rows;
     }
@@ -152,7 +150,7 @@ async function syncImpl(actorId) {
     let rawBalance = first(item.saldo, item.valorSaldo);
     if (Number(item.situacao) === 3 && rawBalance === undefined) {
       try {
-        const detail = await getRecord(`/contas/${item.kind === 'receivable' ? 'receber' : 'pagar'}`, token, item.id);
+        const detail = await getRecord(`/contas/${item.kind === 'receivable' ? 'receber' : 'pagar'}`, integration, item.id);
         rawBalance = first(detail.saldo, detail.valorSaldo);
       } catch (error) { syncErrors[item.kind === 'receivable' ? 'receivables' : 'payables'] = error.message; }
     }
@@ -182,7 +180,7 @@ async function syncImpl(actorId) {
       } else {
         invoiceDetailsFetched += 1;
         try {
-          const detail = await getRecord('/nfe', token, item.id);
+          const detail = await getRecord('/nfe', integration, item.id);
           rawAmount = first(detail.valorNota, detail.valor, detail.total, detail.valorTotal);
           detailSyncedAt = syncedAt;
         } catch (error) {
