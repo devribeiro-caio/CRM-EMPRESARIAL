@@ -13,13 +13,28 @@ const API = 'https://api.bling.com.br/Api/v3';
 let activeSync;
 let lastRequestAt = 0;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+function apiErrorMessage(body, fallback) {
+  const describe = value => {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (Array.isArray(value)) return value.map(describe).filter(Boolean).join('; ');
+    if (!value || typeof value !== 'object') return '';
+    for (const key of ['description', 'error_description', 'message', 'detail', 'title']) {
+      const message = describe(value[key]);
+      if (message) return message;
+    }
+    if (value.error) return describe(value.error);
+    if (value.errors) return describe(value.errors);
+    try { return JSON.stringify(value); } catch { return ''; }
+  };
+  return describe(body?.error) || describe(body?.message) || describe(body?.errors) || fallback;
+}
 async function getPage(path, integration, page, params = {}) {
   const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
   const url = new URL(`${API}${path}`); url.searchParams.set('pagina', String(page)); url.searchParams.set('limite', '100');
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
   const response = await blingApiRequest(integration, url, { headers: { Accept: 'application/json' } });
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}.`);
+  if (!response.ok) throw new Error(apiErrorMessage(body, `Bling retornou HTTP ${response.status} em ${path}.`));
   const data = body.data;
   return Array.isArray(data) ? data : data ? [data] : [];
 }
@@ -27,14 +42,14 @@ async function getRecord(path, integration, id) {
   const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
   const response = await blingApiRequest(integration, `${API}${path}/${encodeURIComponent(id)}`, { headers: { Accept: 'application/json' } });
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}/${id}.`);
+  if (!response.ok) throw new Error(apiErrorMessage(body, `Bling retornou HTTP ${response.status} em ${path}/${id}.`));
   return body.data || {};
 }
 async function getResource(path, integration) {
   const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait); lastRequestAt = Date.now();
   const response = await blingApiRequest(integration, `${API}${path}`, { headers: { Accept: 'application/json' } });
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em ${path}.`);
+  if (!response.ok) throw new Error(apiErrorMessage(body, `Bling retornou HTTP ${response.status} em ${path}.`));
   return body.data || {};
 }
 async function getAll(path, integration, params = {}) {
@@ -56,7 +71,7 @@ export async function getStockBalances(productIds, integration) {
     lastRequestAt = Date.now();
     const response = await blingApiRequest(integration, url, { headers: { Accept: 'application/json' } });
     const body = await response.json();
-    if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em /estoques/saldos.`);
+    if (!response.ok) throw new Error(apiErrorMessage(body, `Bling retornou HTTP ${response.status} em /estoques/saldos.`));
     if (Array.isArray(body.data)) all.push(...body.data);
     else if (body.data) all.push(body.data);
   }

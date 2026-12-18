@@ -5,15 +5,18 @@ import { apiUrl } from './api.js';
 
 const sections = [['Empresa',Building2],['Meu perfil',UserRound],['Equipe e acessos',Users],['WhatsApp Business',MessageCircle],['Bling',Link2],['Notificações',Bell],['Preferências',SlidersHorizontal]];
 const readableSyncError = (value, key) => {
-  let message;
-  if (typeof value === 'string') message = value;
-  else if (value instanceof Error) message = value.message;
-  if (value && typeof value === 'object') {
-    const candidates = [value.message, value.description, value.error_description, value.detail, value.error?.message, value.error?.description, value.error?.error_description];
-    message ||= candidates.find(item => typeof item === 'string' && item.trim());
-    if (!message) { try { message = JSON.stringify(value); } catch { message = 'Erro retornado pelo Bling sem detalhes legíveis.'; } }
-  }
-  message ||= String(value ?? 'Erro retornado pelo Bling sem detalhes.');
+  const describe = item => {
+    if (typeof item === 'string' && item.trim() && item !== '[object Object]') return item.trim();
+    if (Array.isArray(item)) return item.map(describe).filter(Boolean).join('; ');
+    if (!item || typeof item !== 'object') return '';
+    for (const field of ['message','description','error_description','detail','title','error','errors']) {
+      const text = describe(item[field]);
+      if (text) return text;
+    }
+    try { return JSON.stringify(item); } catch { return ''; }
+  };
+  const message = describe(value instanceof Error ? value.message : value)
+    || 'O Bling retornou uma falha sem detalhes legíveis. Verifique os logs da API no Render para identificar a causa.';
   if (['receivables','payables'].includes(key) && /higher privileges|permission|scope|privil[eé]gio/i.test(message)) {
     const scope = key === 'receivables' ? 'Contas a Receber' : 'Contas a Pagar';
     return `${message} No cadastro do aplicativo Bling, habilite o acesso de leitura a ${scope} e depois clique em “Reautorizar permissões” no CRM.`;
