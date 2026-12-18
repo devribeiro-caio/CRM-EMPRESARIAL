@@ -2,6 +2,7 @@ import Lead from '../models/Lead.js';
 import ServiceOrder from '../models/ServiceOrder.js';
 import BlingProduct from '../models/BlingProduct.js';
 import BlingIntegration from '../models/BlingIntegration.js';
+import User from '../models/User.js';
 import { blingApiRequest } from '../services/blingTokens.js';
 
 const API = 'https://api.bling.com.br/Api/v3';
@@ -30,6 +31,35 @@ export async function listServiceOrders(req, res, next) {
     const rows = await ServiceOrder.find(filter).sort({ updatedAt: -1 }).limit(500).lean();
     res.json(rows);
   } catch (error) { next(error); }
+}
+
+// Lista as ordens existentes no ERP. As ordens locais continuam sendo carregadas
+// pelo endpoint acima; esta rota apenas consulta o Bling e nunca altera o ERP.
+export async function listBlingServiceOrders(req, res, next) {
+  try {
+    const record = await BlingIntegration.findOne({ key: 'formis' });
+    if (!record) return res.status(409).json({ message: 'Conecte o Bling em Configurações para consultar as ordens de serviço.' });
+
+    let sellerId = '';
+    if (!canManage(req.user)) {
+      const user = await User.findById(req.user.id).select('blingSellerId').lean();
+      sellerId = String(user?.blingSellerId || '');
+      if (!sellerId) return res.json({ data: [], sellerLinked: false });
+    }
+
+    const requestedPage = Math.max(1, Number(req.query.pagina) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limite) || 100));
+    const url = new URL(`${API}/ordens/servico`);
+    url.searchParams.set('pagina', String(requestedPage));
+    url.searchParams.set('limite', String(limit));
+    const result = await blingCall(record, url.pathname + url.search);
+    const rows = Array.isArray(result.data) ? result.data : [];
+    const visibleRows = sellerId ? rows.filter(item => String(item.vendedor?.id || item.idVendedor || '') === sellerId) : rows;
+    res.json({ data: visibleRows, sellerLinked: true, page: requestedPage, limit });
+  } catch (error) {
+    if (error.status === 403) error.message = 'O aplicativo Bling não tem permissão para consultar ordens de serviço. Habilite a leitura de Ordens de Serviço no app e reautorize em Configurações → Bling.';
+    next(error);
+  }
 }
 
 export async function getDocumentCatalog(_req, res, next) {
