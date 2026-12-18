@@ -49,10 +49,8 @@ export async function listBlingServiceOrders(req, res, next) {
 
     const requestedPage = Math.max(1, Number(req.query.pagina) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limite) || 100));
-    const url = new URL(`${API}/ordens/servico`);
-    url.searchParams.set('pagina', String(requestedPage));
-    url.searchParams.set('limite', String(limit));
-    const result = await blingCall(record, url.pathname + url.search);
+    const query = new URLSearchParams({ pagina: String(requestedPage), limite: String(limit) });
+    const result = await blingCall(record, `/ordens/servico?${query}`);
     const rows = Array.isArray(result.data) ? result.data : [];
     const visibleRows = sellerId ? rows.filter(item => String(item.vendedor?.id || item.idVendedor || '') === sellerId) : rows;
     res.json({ data: visibleRows, sellerLinked: true, page: requestedPage, limit });
