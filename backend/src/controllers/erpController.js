@@ -14,9 +14,17 @@ const pageQuery = req => ({
   page: Math.max(1, Number.parseInt(req.query.page, 10) || 1),
   limit: Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 25)),
   q: String(req.query.q || '').trim().slice(0, 100),
-  status: String(req.query.status || '').trim().slice(0, 60)
+  status: String(req.query.status || '').trim().slice(0, 60),
+  seller: String(req.query.seller || '').trim().slice(0, 100),
+  dateFrom: String(req.query.dateFrom || '').trim(),
+  dateTo: String(req.query.dateTo || '').trim()
 });
 const regex = value => new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+const statusLabel = value => {
+  if (value == null || value === '') return 'Indefinido';
+  if (typeof value !== 'object') return String(value) === '[object Object]' ? 'Indefinido' : String(value);
+  return statusLabel(value.valor ?? value.descricao ?? value.nome ?? value.situacao ?? value.label ?? value.id);
+};
 
 const modules = {
   clientes: {
@@ -25,7 +33,7 @@ const modules = {
   },
   pedidos: {
     model: BlingOrder, fields: ['number', 'contactName', 'sellerName', 'status'],
-    map: row => ({ id: row.blingId, number: row.number, date: row.date, contactName: row.contactName, sellerName: row.sellerName, total: row.total, status: row.canceled ? 'Cancelado' : row.status })
+    map: row => ({ id: row.blingId, number: row.number, date: row.date, contactName: row.contactName, sellerName: row.sellerName, total: row.total, status: row.canceled ? 'Cancelado' : statusLabel(row.status) })
   },
   produtos: {
     model: BlingProduct, fields: ['name', 'code'],
@@ -37,19 +45,19 @@ const modules = {
   },
   compras: {
     model: BlingPurchase, fields: ['number', 'supplierName', 'status'],
-    map: row => ({ id: row.blingId, number: row.number, date: row.date, supplierName: row.supplierName, total: row.total, status: row.canceled ? 'Cancelado' : row.status })
+    map: row => ({ id: row.blingId, number: row.number, date: row.date, supplierName: row.supplierName, total: row.total, status: row.canceled ? 'Cancelado' : statusLabel(row.status) })
   },
   receber: {
     model: BlingFinancialEntry, base: { kind: 'receivable' }, fields: ['contactName', 'status'],
-    map: row => ({ id: row.blingId, contactName: row.contactName, issueDate: row.issueDate, dueDate: row.dueDate, amount: row.amount, balance: row.balance, status: row.status })
+    map: row => ({ id: row.blingId, contactName: row.contactName, issueDate: row.issueDate, dueDate: row.dueDate, amount: row.amount, balance: row.balance, status: statusLabel(row.status) })
   },
   pagar: {
     model: BlingFinancialEntry, base: { kind: 'payable' }, fields: ['contactName', 'status'],
-    map: row => ({ id: row.blingId, contactName: row.contactName, issueDate: row.issueDate, dueDate: row.dueDate, amount: row.amount, balance: row.balance, status: row.status })
+    map: row => ({ id: row.blingId, contactName: row.contactName, issueDate: row.issueDate, dueDate: row.dueDate, amount: row.amount, balance: row.balance, status: statusLabel(row.status) })
   },
   notas: {
     model: BlingInvoice, fields: ['number', 'type', 'status'],
-    map: row => ({ id: row.blingId, number: row.number, issueDate: row.issueDate, type: row.type, amount: row.amount, status: row.status })
+    map: row => ({ id: row.blingId, number: row.number, issueDate: row.issueDate, type: row.type, amount: row.amount, status: statusLabel(row.status) })
   }
 };
 
@@ -60,13 +68,22 @@ export async function listErpModule(req, res, next) {
     if (!config) return res.status(404).json({ message: 'Módulo não encontrado.' });
     const manager = isManager(req.user);
     if (['compras', 'receber', 'pagar', 'notas'].includes(key) && !manager) return res.status(403).json({ message: 'Este módulo está disponível para administradores e gerentes.' });
-    const { page, limit, q, status } = pageQuery(req);
+    const { page, limit, q, status, seller, dateFrom, dateTo } = pageQuery(req);
     const filter = { ...(config.base || {}) };
     if (status) {
       if (key === 'produtos') filter.active = status === 'Ativo';
       else if (key === 'estoque') filter.available = status === 'Sem saldo' ? { $lte: 0 } : { $gt: 0 };
       else if (['pedidos', 'compras'].includes(key) && status === 'Cancelado') filter.canceled = true;
       else filter.status = regex(status);
+    }
+    if (key === 'pedidos') {
+      if (seller && manager) filter.sellerName = regex(seller);
+      if (dateFrom || dateTo) {
+        filter.date = {};
+        if (dateFrom && !Number.isNaN(Date.parse(dateFrom))) filter.date.$gte = new Date(`${dateFrom}T00:00:00.000Z`);
+        if (dateTo && !Number.isNaN(Date.parse(dateTo))) filter.date.$lte = new Date(`${dateTo}T23:59:59.999Z`);
+        if (!Object.keys(filter.date).length) delete filter.date;
+      }
     }
     if (q) filter.$or = config.fields.map(field => ({ [field]: regex(q) }));
     if (key === 'clientes' && req.user.role === 'seller') filter.owner = req.user.id;

@@ -88,7 +88,7 @@ const numericValue = (...values) => {
 };
 const dateOrNull = value => { if (!value) return null; const date = new Date(value); return Number.isNaN(date.getTime()) ? null : date; };
 const statusText = (value, kind = '') => {
-  const raw = value?.valor ?? value?.descricao ?? value;
+  const raw = value?.valor ?? value?.descricao ?? value?.nome ?? value?.situacao ?? value?.label ?? value?.id ?? value;
   const code = Number(raw);
   if (Number.isInteger(code)) {
     const labels = kind === 'invoice'
@@ -187,7 +187,7 @@ async function syncImpl(actorId) {
   const productOps = products.filter(item => item.id).map(item => ({ updateOne: { filter: { blingId: String(item.id) }, update: { $set: { name: item.nome || '', code: item.codigo || '', price: Number(item.preco) || 0, active: item.situacao === 'A', syncedAt } }, upsert: true } }));
   if (productOps.length) await BlingProduct.bulkWrite(productOps, { ordered: false });
   const orderOps = orders.filter(item => item.id).map(item => {
-    const situation = String(item.situacao?.valor || item.situacao || '');
+    const situation = statusText(item.situacao);
     const seller = item.vendedor && typeof item.vendedor === 'object' ? item.vendedor : {};
     const sellerId = seller.id || seller.idVendedor || item.idVendedor || (typeof item.vendedor === 'number' || typeof item.vendedor === 'string' ? item.vendedor : '');
     const sellerName = seller.nome || seller.contato?.nome || item.nomeVendedor || sellerNamesById.get(String(sellerId)) || '';
@@ -195,7 +195,7 @@ async function syncImpl(actorId) {
   });
   if (orderOps.length) await BlingOrder.bulkWrite(orderOps, { ordered: false });
   const purchaseOps = purchases.filter(item => item.id).map(item => {
-    const situation = String(item.situacao?.valor || item.situacao?.descricao || item.situacao || '');
+    const situation = statusText(item.situacao);
     const supplier = item.contato || item.fornecedor || {};
     return { updateOne: { filter: { blingId: String(item.id) }, update: { $set: { number: String(item.numero || item.numeroCompra || ''), supplierId: String(supplier.id || ''), supplierName: supplier.nome || item.nomeFornecedor || '', date: dateOrNull(first(item.data, item.dataEmissao, item.dataPrevista)), total: numericMoney(item.total, item.valorTotal) || 0, status: situation, canceled: /cancelad/i.test(situation), syncedAt } }, upsert: true } };
   });
