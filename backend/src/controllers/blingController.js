@@ -8,7 +8,7 @@ import BlingStock from '../models/BlingStock.js';
 import BlingPurchase from '../models/BlingPurchase.js';
 import Lead from '../models/Lead.js';
 import User from '../models/User.js';
-import { isBlingSyncActive, syncFromBling } from '../services/blingSync.js';
+import { getStockBalances, isBlingSyncActive, syncFromBling } from '../services/blingSync.js';
 import { blingApiRequest, encryptBlingToken, exchangeBlingToken } from '../services/blingTokens.js';
 
 const AUTHORIZE = 'https://bling.com.br/Api/v3/oauth/authorize';
@@ -51,7 +51,17 @@ export async function listResource(req, res, next) {
   try {
     const path = resources[req.params.resource]; if (!path) return res.status(404).json({ message: 'Recurso do Bling não disponível.' });
     const record = await currentIntegration(); if (!record) return res.status(409).json({ message: 'Conecte a conta Bling primeiro.' });
-    const url = new URL(`${API}${path}`); url.searchParams.set('pagina', String(Math.max(1, Number(req.query.pagina) || 1))); url.searchParams.set('limite', String(Math.min(100, Math.max(1, Number(req.query.limite) || 20))));
+    const page = Math.max(1, Number(req.query.pagina) || 1); const limit = Math.min(100, Math.max(1, Number(req.query.limite) || 20));
+    if (req.params.resource === 'estoque') {
+      const products = await BlingProduct.find().sort({ name: 1 }).skip((page - 1) * limit).limit(limit).select('blingId name code').lean();
+      const productById = new Map(products.map(product => [String(product.blingId), product]));
+      const balances = await getStockBalances(products.map(product => product.blingId), record);
+      return res.json({ data: balances.map(item => {
+        const id = String(item.produto?.id || item.idProduto || ''); const product = productById.get(id) || {};
+        return { ...item, id, nome: item.produto?.nome || product.name || '', codigo: item.produto?.codigo || product.code || '' };
+      }) });
+    }
+    const url = new URL(`${API}${path}`); url.searchParams.set('pagina', String(page)); url.searchParams.set('limite', String(limit));
     const response = await blingApiRequest(record, url, { headers: { Accept: 'application/json' } });
     const body = await response.json(); if (!response.ok) return res.status(response.status).json({ message: body.error?.description || body.message || 'Falha ao consultar o Bling.' });
     res.json(body);

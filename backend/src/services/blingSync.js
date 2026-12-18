@@ -46,6 +46,22 @@ async function getAll(path, integration, params = {}) {
   }
   return all;
 }
+export async function getStockBalances(productIds, integration) {
+  const ids = [...new Set(productIds.map(id => String(id || '')).filter(Boolean))];
+  const all = [];
+  for (let offset = 0; offset < ids.length; offset += 50) {
+    const wait = 350 - (Date.now() - lastRequestAt); if (wait > 0) await pause(wait);
+    const url = new URL(`${API}/estoques/saldos`);
+    for (const id of ids.slice(offset, offset + 50)) url.searchParams.append('idsProdutos[]', id);
+    lastRequestAt = Date.now();
+    const response = await blingApiRequest(integration, url, { headers: { Accept: 'application/json' } });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error?.description || body.message || `Bling retornou HTTP ${response.status} em /estoques/saldos.`);
+    if (Array.isArray(body.data)) all.push(...body.data);
+    else if (body.data) all.push(body.data);
+  }
+  return all;
+}
 const first = (...values) => values.find(value => value !== undefined && value !== null && String(value).trim() !== '');
 const numericMoney = (...values) => {
   for (const value of values) {
@@ -99,6 +115,14 @@ async function syncImpl(actorId) {
     }
     catch (error) { syncErrors[key] = error.message; console.error(`Bling sync ${key}:`, error.message); return []; }
   };
+  const safeRows = async (key, fetchRows) => {
+    const startedAt = Date.now();
+    try {
+      const rows = await fetchRows();
+      console.log(`Bling sync ${key}: ${rows.length} registros em ${Math.round((Date.now() - startedAt) / 1000)}s`);
+      return rows;
+    } catch (error) { syncErrors[key] = error.message; console.error(`Bling sync ${key}:`, error.message); return []; }
+  };
   const types = await safeAll('clientes', '/contatos/tipos');
   const customerTypeIds = types.filter(type => /cliente/i.test(type.descricao || type.nome || '')).map(type => type.id).filter(Boolean);
   if (!customerTypeIds.length && !syncErrors.clientes) syncErrors.clientes = 'Não encontrei tipo de contato “Cliente” na conta Bling.';
@@ -144,7 +168,7 @@ async function syncImpl(actorId) {
   const blingSellers = await safeAll('vendedores', '/vendedores');
   const orders = await safeAll('pedidos', '/pedidos/vendas');
   const purchases = await safeAll('purchases', '/pedidos/compras');
-  const stockBalances = await safeAll('stock', '/estoques/saldos');
+  const stockBalances = await safeRows('stock', () => getStockBalances(products.map(item => item.id), integration));
   const receivables = await safeAll('receivables', '/contas/receber');
   const payables = await safeAll('payables', '/contas/pagar');
   const invoiceStart = new Date(); invoiceStart.setMonth(invoiceStart.getMonth() - 11); invoiceStart.setDate(1);
@@ -169,11 +193,13 @@ async function syncImpl(actorId) {
     return { updateOne: { filter: { blingId: String(item.id) }, update: { $set: { number: String(item.numero || item.numeroCompra || ''), supplierId: String(supplier.id || ''), supplierName: supplier.nome || item.nomeFornecedor || '', date: dateOrNull(first(item.data, item.dataEmissao, item.dataPrevista)), total: numericMoney(item.total, item.valorTotal) || 0, status: situation, canceled: /cancelad/i.test(situation), syncedAt } }, upsert: true } };
   });
   if (purchaseOps.length) await BlingPurchase.bulkWrite(purchaseOps, { ordered: false });
+  const productById = new Map(products.filter(item => item.id).map(item => [String(item.id), item]));
   const stockOps = stockBalances.filter(item => item.produto?.id || item.idProduto).map(item => {
     const product = item.produto || {};
+    const productDetails = productById.get(String(product.id || item.idProduto)) || {};
     const physical = numericValue(item.saldoFisicoTotal, item.saldoFisico, item.estoqueAtual) || 0;
     const available = numericValue(item.saldoVirtualTotal, item.saldoVirtual, item.estoqueDisponivel);
-    return { updateOne: { filter: { blingProductId: String(product.id || item.idProduto) }, update: { $set: { name: product.nome || item.nome || '', code: product.codigo || item.codigo || '', physical, available: available ?? physical, syncedAt } }, upsert: true } };
+    return { updateOne: { filter: { blingProductId: String(product.id || item.idProduto) }, update: { $set: { name: product.nome || item.nome || productDetails.nome || '', code: product.codigo || item.codigo || productDetails.codigo || '', physical, available: available ?? physical, syncedAt } }, upsert: true } };
   });
   if (stockOps.length) await BlingStock.bulkWrite(stockOps, { ordered: false });
   const financialOps = [];
