@@ -13,7 +13,7 @@ import { blingApiRequest, encryptBlingToken, exchangeBlingToken } from '../servi
 
 const AUTHORIZE = 'https://bling.com.br/Api/v3/oauth/authorize';
 const API = 'https://api.bling.com.br/Api/v3';
-const resources = { clientes: '/contatos', produtos: '/produtos', pedidos: '/pedidos/vendas', vendedores: '/vendedores', compras: '/pedidos/compras', estoque: '/estoques/saldos' };
+const resources = { clientes: '/contatos', produtos: '/produtos', naturezas: '/naturezas-operacoes', pedidos: '/pedidos/vendas', vendedores: '/vendedores', compras: '/pedidos/compras', estoque: '/estoques/saldos' };
 
 function credentials() {
   const { BLING_CLIENT_ID, BLING_CLIENT_SECRET } = process.env;
