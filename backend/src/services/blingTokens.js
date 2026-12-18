@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 
 const API = 'https://api.bling.com.br/Api/v3';
 const refreshErrors = new WeakMap();
+let requestQueue = Promise.resolve();
+let lastRequestStartedAt = 0;
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const minRequestInterval = () => Math.max(350, Number(process.env.BLING_MIN_REQUEST_INTERVAL_MS) || 450);
 function tokenKey() {
   if (!process.env.BLING_TOKEN_ENCRYPTION_KEY) throw new Error('Configure BLING_TOKEN_ENCRYPTION_KEY no backend.');
   return crypto.createHash('sha256').update(process.env.BLING_TOKEN_ENCRYPTION_KEY).digest();
@@ -45,10 +49,39 @@ export async function getBlingAccessToken(record) {
   return refreshBlingAccessToken(record);
 }
 export async function blingApiRequest(record, url, options = {}) {
-  const send = token => fetch(url, { ...options, signal: options.signal || AbortSignal.timeout(20_000), headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` } });
-  let response = await send(await getBlingAccessToken(record));
-  if (response.status !== 401) return response;
-  const refreshedToken = await refreshBlingAccessToken(record);
-  response = await send(refreshedToken);
-  return response;
+  const send = token => fetch(url, { ...options, signal: options.signal || AbortSignal.timeout(25_000), headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` } });
+  const retryable = !options.method || options.method.toUpperCase() === 'GET';
+  const run = requestQueue.then(async () => {
+    let token = await getBlingAccessToken(record);
+    let refreshed = false;
+    const maxRetries = 5;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const wait = minRequestInterval() - (Date.now() - lastRequestStartedAt);
+      if (wait > 0) await pause(wait);
+      lastRequestStartedAt = Date.now();
+      let response = await send(token);
+      if (response.status === 401 && !refreshed) {
+        token = await refreshBlingAccessToken(record);
+        refreshed = true;
+        attempt -= 1;
+        continue;
+      }
+      if (response.status !== 429 && response.status < 500) return response;
+      if (!retryable) return response;
+      if (attempt === maxRetries) return response;
+      const retryAfterHeader = response.headers.get('retry-after');
+      const retryAfterSeconds = Number(retryAfterHeader);
+      const retryAfterDate = retryAfterHeader ? Date.parse(retryAfterHeader) - Date.now() : NaN;
+      const retryDelay = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+        ? retryAfterSeconds * 1000
+        : Number.isFinite(retryAfterDate) && retryAfterDate > 0
+          ? retryAfterDate
+        : Math.min(20_000, 1_000 * (2 ** attempt)) + Math.floor(Math.random() * 400);
+      console.warn(`Bling API HTTP ${response.status}; nova tentativa em ${retryDelay}ms (tentativa ${attempt + 1}/${maxRetries}).`);
+      await pause(retryDelay);
+    }
+    return send(token);
+  });
+  requestQueue = run.then(() => undefined, () => undefined);
+  return run;
 }
